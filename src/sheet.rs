@@ -15,11 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use alphanumeric::{DecimalSeparator, detect_column_format};
 use axum::Json;
 use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
-use chrono::NaiveDate;
-use fuzzy_datetime::{DateOptions, DateOrder, detect_date_format_from_list, fuzzy_to_date};
+use chrono::{NaiveDateTime, NaiveTime};
+use fuzzy_datetime::{DateOptions, DateOrder, detect_date_format_from_list, fuzzy_to_datetime};
+use julian_day_converter::JulianDay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use spreadsheet_to_json::heck::ToSnakeCase;
@@ -35,6 +37,8 @@ type App = State<Arc<AppState>>;
 
 /// Rows a preview shows.
 const PREVIEW_ROWS: usize = 20;
+/// Rows a preview reads to work out how the dates, times and numbers are written.
+const PREVIEW_SCAN: usize = 1000;
 /// The kinds of file that can be read, by extension.
 const EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"];
 
@@ -103,10 +107,13 @@ pub struct FieldMap {
     pub time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jd: Option<String>,
-    /// Hours the written time is ahead of UTC (`5.5`, or `+05:30`), or `tzo` for the same
-    /// in seconds (`19800`), as a record's own `tzo`. UTC without either.
+    /// Hours the written time is ahead of UTC (`5.5`, or `+05:30`); or `offset_min` for the
+    /// same in minutes (`330`), or `tzo` in seconds (`19800`), as a record's own `tzo`. UTC
+    /// without any of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_min: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tzo: Option<String>,
     /// The place: `lat` and `lng`, or `latlng` for one column holding both.
@@ -173,6 +180,7 @@ impl FieldMap {
             ("time", &self.time),
             ("jd", &self.jd),
             ("offset", &self.offset),
+            ("offset_min", &self.offset_min),
             ("tzo", &self.tzo),
             ("lat", &self.lat),
             ("lng", &self.lng),
@@ -194,6 +202,7 @@ impl FieldMap {
             &mut self.time,
             &mut self.jd,
             &mut self.offset,
+            &mut self.offset_min,
             &mut self.tzo,
             &mut self.lat,
             &mut self.lng,
@@ -283,6 +292,7 @@ impl Mapping {
                 "time" => &mut fields.time,
                 "jd" => &mut fields.jd,
                 "offset" => &mut fields.offset,
+                "offset_min" => &mut fields.offset_min,
                 "tzo" => &mut fields.tzo,
                 "lat" => &mut fields.lat,
                 "lng" => &mut fields.lng,
@@ -468,6 +478,36 @@ impl Table {
         })
     }
 
+    /// Makes time strings of the times that were read as numbers. A time written with a dot,
+    /// `17.45`, reaches here as a decimal, from a CSV file and from a spreadsheet alike, and
+    /// has lost any final zero on the way: 17.3 was 17.30. Each becomes `17:45`, `17:30`.
+    fn time_strings(&mut self, mapping: &Mapping, target: Target) {
+        let columns: Vec<&String> = target.roles().iter().filter_map(|role| mapping.role(role)?.time.as_ref()).collect();
+        for row in &mut self.rows {
+            for column in &columns {
+                let Some(cell) = row.get_mut(column.as_str()) else { continue };
+                if let Some(written) = cell.as_f64().filter(|t| cell.is_number() && (0.0..=24.0).contains(t)) {
+                    let minutes = ((written - written.floor()) * 100.0).round();
+                    if minutes < 60.0 {
+                        *cell = json!(format!("{}:{:02}", written.floor(), minutes));
+                    }
+                }
+            }
+        }
+    }
+
+    /// How the mapped date and time columns are written, for each record of a row.
+    fn formats(&self, mapping: &Mapping, target: Target) -> Value {
+        let cells = |column: &String| -> Vec<&Value> { self.rows.iter().filter_map(|row| row.get(column.as_str())).collect() };
+        let of = |role: &&str| {
+            let fields = mapping.role(role)?;
+            let date = fields.dt.as_ref().or(fields.date.as_ref()).map(|c| DateFormat::detect(cells(c).into_iter()).json(c));
+            let time = fields.time.as_ref().and_then(|c| time_format(cells(c).into_iter()).map(|(pattern, example)| json!({ "column": c, "pattern": pattern, "example": example })));
+            Some(((*role).to_string(), json!({ "date": date, "time": time })))
+        };
+        Value::Object(target.roles().iter().filter_map(of).collect())
+    }
+
     /// The sheet row of the row at `index`.
     fn row_number(&self, index: usize) -> usize {
         self.first_row + index
@@ -501,7 +541,10 @@ fn number(cell: Option<&Value>, decimal_comma: bool) -> Result<Option<f64>, Stri
         other => match text(other) {
             None => Ok(None),
             Some(s) => {
-                let plain = if decimal_comma { s.replace(',', ".") } else { s.clone() };
+                // A lone comma is a decimal one even where the column does not use them
+                // throughout: no coordinate or altitude is written with thousands parted.
+                let lone_comma = s.matches(',').count() == 1 && !s.contains('.');
+                let plain = if decimal_comma || lone_comma { s.replace(',', ".") } else { s.clone() };
                 plain.replace(' ', "").parse::<f64>().ok().filter(|n| n.is_finite()).map(Some).ok_or(format!("not a number: {s}"))
             }
         },
@@ -514,54 +557,120 @@ fn year_first(date: &str) -> bool {
     date.starts_with('-') || date.chars().take_while(char::is_ascii_digit).count() >= 3
 }
 
-/// A date as written. One that begins with the year is read so, even with its month or day
-/// missing (`1999-12`); any other, such as `23/12/1999`, is read in the `order` given.
-fn parse_date(text: &str, order: DateOrder) -> Result<NaiveDate, String> {
-    let date = text.trim();
+/// A time of day as written, in the form the date-time reader takes: `hh:mm` or `hh:mm:ss`.
+/// Dots stand for colons where there are none (`11.47`), and a twelve-hour time (`3pm`,
+/// `5:45 PM`, `12.30 a.m.`) is turned into the twenty-four-hour one.
+fn clock_time(text: &str) -> Result<String, String> {
+    let bad = || format!("not a time: {text}");
+    let upper = text.trim().to_ascii_uppercase().replace("A.M.", "AM").replace("P.M.", "PM");
+    let half = ["AM", "PM"].into_iter().find(|half| upper.ends_with(half));
+    let digits = half.map_or(upper.as_str(), |_| upper[..upper.len() - 2].trim());
+    // A colon-parted time may end in a fraction of a second, so its dots are left alone.
+    let clock = if digits.contains(':') { digits.to_string() } else { digits.replace('.', ":") };
+    if clock.is_empty() || !clock.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.') {
+        return Err(bad());
+    }
+    let Some(half) = half else { return Ok(clock) };
+    // chrono reads a twelve-hour clock once it is told the shape: the hour alone gets its minutes.
+    let (clock, format) = match clock.matches(':').count() {
+        0 => (format!("{clock}:00"), "%I:%M %p"),
+        1 => (clock, "%I:%M %p"),
+        _ => (clock, "%I:%M:%S%.f %p"),
+    };
+    NaiveTime::parse_from_str(&format!("{clock} {half}"), format).map(|time| time.format("%H:%M:%S%.f").to_string()).map_err(|_| bad())
+}
+
+/// The moment a date and a time of day make together, as they are written: no offset is
+/// applied. A date that begins with the year is read so, even with its month or day missing
+/// (`1999-12`); any other, such as `23/12/1999`, is read in the `order` given. The time may be
+/// incomplete (`17` is 17:00); midnight without one.
+fn written_moment(date: &str, time: Option<&str>, order: DateOrder) -> Result<NaiveDateTime, String> {
+    let date = date.trim();
     let splitter = date.char_indices().find(|&(i, c)| i > 0 && matches!(c, '-' | '/' | '.')).map(|(_, c)| c);
     let options = DateOptions(if year_first(date) { DateOrder::YMD } else { order }, splitter);
-    fuzzy_to_date(date, Some(options)).map_err(|_| format!("not a date: {text}"))
+    let joined = match time {
+        Some(time) => format!("{date} {}", clock_time(time)?),
+        None => date.to_string(),
+    };
+    fuzzy_to_datetime(&joined, Some(options), Some(':')).map_err(|_| match time {
+        Some(time) => format!("not a date and time: {date} {time}"),
+        None => format!("not a date: {date}"),
+    })
 }
 
 /// The order of the dates in a column that do not begin with the year: the first of them
 /// that can only be read one way decides, and the day comes first if none does.
 fn detect_order<'a>(cells: impl Iterator<Item = &'a Value>) -> DateOrder {
-    let dates: Vec<String> = cells.filter_map(|cell| text(Some(cell))).map(|written| split_date_time(&written).0.to_string()).filter(|date| !year_first(date)).collect();
-    let dates: Vec<&str> = dates.iter().map(String::as_str).collect();
-    match detect_date_format_from_list(&dates).order() {
-        DateOrder::MDY => DateOrder::MDY,
-        _ => DateOrder::DMY,
+    DateFormat::detect(cells).order
+}
+
+/// How the dates of a column are written, as far as the column shows.
+#[derive(Debug, Clone, PartialEq)]
+struct DateFormat {
+    /// The order of the dates that do not begin with the year; day first unless they say otherwise.
+    order: DateOrder,
+    /// Whether one of those dates can only be read one way, so that the order is not a guess.
+    settled: bool,
+    /// Whether every date begins with the year, which leaves nothing to settle.
+    year_first: bool,
+    /// What parts a date: `/`, `.` or `-`.
+    separator: Option<char>,
+    /// The first date in the column, as written.
+    example: Option<String>,
+}
+
+impl DateFormat {
+    fn detect<'a>(cells: impl Iterator<Item = &'a Value>) -> Self {
+        let dates: Vec<String> = cells.filter_map(|cell| text(Some(cell))).map(|written| split_date_time(&written).0.to_string()).collect();
+        let others: Vec<&str> = dates.iter().map(String::as_str).filter(|date| !year_first(date)).collect();
+        // The first date that can only be read one way decides; none may.
+        let found = detect_date_format_from_list(&others).order();
+        let example = others.first().map(|date| date.to_string()).or_else(|| dates.first().cloned());
+        Self {
+            order: if found == DateOrder::MDY { DateOrder::MDY } else { DateOrder::DMY },
+            settled: found != DateOrder::YMD,
+            year_first: others.is_empty() && !dates.is_empty(),
+            separator: example.as_deref().and_then(|date| date.char_indices().find(|&(i, c)| i > 0 && matches!(c, '-' | '/' | '.')).map(|(_, c)| c)),
+            example,
+        }
+    }
+
+    fn order_key(&self) -> &'static str {
+        match (self.year_first, self.order) {
+            (true, _) => "ymd",
+            (_, DateOrder::MDY) => "mdy",
+            _ => "dmy",
+        }
+    }
+
+    /// The shape of the dates: `d/m/Y`, `m/d/Y`, `Y-m-d`.
+    fn pattern(&self) -> String {
+        let parts = match self.order_key() {
+            "ymd" => ["Y", "m", "d"],
+            "mdy" => ["m", "d", "Y"],
+            _ => ["d", "m", "Y"],
+        };
+        parts.join(&self.separator.map(String::from).unwrap_or_default())
+    }
+
+    fn json(&self, column: &str) -> Value {
+        json!({ "column": column, "pattern": self.pattern(), "order": self.order_key(), "separator": self.separator.map(String::from), "settled": self.settled || self.year_first, "example": self.example })
     }
 }
 
-/// A time of day as seconds: `17:45`, `17:45:30.5`, `5:45 pm`.
-fn parse_time(text: &str) -> Result<f64, String> {
-    let bad = || format!("not a time: {text}");
-    let lower = text.trim().to_ascii_lowercase();
-    let (clock, half) = match (lower.strip_suffix("am"), lower.strip_suffix("pm")) {
-        (Some(c), _) => (c.trim(), Some(false)),
-        (_, Some(c)) => (c.trim(), Some(true)),
-        _ => (lower.as_str(), None),
-    };
-    // The hour alone will do: `17` is 17:00.
-    let parts: Vec<&str> = clock.split(':').collect();
-    if !(1..=3).contains(&parts.len()) {
-        return Err(bad());
-    }
-    let mut hours: f64 = parts[0].trim().parse::<u32>().map_err(|_| bad())? as f64;
-    let minutes: f64 = parts.get(1).map_or(Ok(0), |m| m.trim().parse::<u32>()).map_err(|_| bad())? as f64;
-    let seconds: f64 = parts.get(2).map_or(Ok(0.0), |s| s.trim().parse::<f64>()).map_err(|_| bad())?;
-    match half {
-        Some(_) if !(1.0..=12.0).contains(&hours) => return Err(bad()),
-        Some(true) if hours < 12.0 => hours += 12.0,
-        Some(false) if hours == 12.0 => hours = 0.0,
-        _ => {}
-    }
-    if hours > 24.0 || minutes >= 60.0 || !(0.0..61.0).contains(&seconds) {
-        return Err(bad());
-    }
-    Ok(hours * 3600.0 + minutes * 60.0 + seconds)
+/// The shape of the times in a column, from the first of them: `H.M`, `H:M:S`, `h:M am/pm`.
+fn time_format<'a>(mut cells: impl Iterator<Item = &'a Value>) -> Option<(String, String)> {
+    let example = cells.find_map(|cell| text(Some(cell)))?;
+    let (first, clock, _) = split_date_time(&example);
+    let lower = clock.unwrap_or(first).to_ascii_lowercase();
+    let half = lower.ends_with('m') && (lower.contains("am") || lower.contains("pm") || lower.contains("a.m") || lower.contains("p.m"));
+    let digits = lower.trim_end_matches(|c: char| !c.is_ascii_digit());
+    let separator = if digits.contains(':') { ":" } else if digits.contains('.') { "." } else { "" };
+    let parts = if separator.is_empty() { 1 } else { digits.split(separator).count() };
+    let pattern = [if half { "h" } else { "H" }, "M", "S"][..parts.min(3)].join(separator);
+    Some((if half { format!("{pattern} am/pm") } else { pattern }, example))
 }
+
 
 /// An offset from UTC in hours: `5.5`, `+05:30`, `-0300`, `Z`.
 fn parse_offset(text: &str) -> Result<f64, String> {
@@ -600,12 +709,6 @@ fn split_date_time(text: &str) -> (&str, Option<&str>, Option<&str>) {
     }
 }
 
-/// The Julian Day (UT) of a date, a time of day in seconds and an offset from UTC in hours.
-fn julian_day(date: NaiveDate, seconds: f64, offset_hours: f64) -> f64 {
-    let days = (date - NaiveDate::from_ymd_opt(2000, 1, 1).expect("a valid date")).num_days() as f64;
-    2_451_544.5 + days + seconds / 86_400.0 - offset_hours / 24.0
-}
-
 /// How cells are read, from the mapping.
 #[derive(Debug, Clone, Copy)]
 struct Reading {
@@ -625,44 +728,59 @@ impl FieldMap {
     /// in seconds, if it had one.
     fn moment(&self, row: &Map<String, Value>, how: Reading) -> Result<(f64, Option<i64>), String> {
         let cell = |column: &Option<String>| column.as_ref().and_then(|c| row.get(c));
+        // A Julian Day is UT as it stands: no offset applies to it.
         if let Some(jd) = number(cell(&self.jd), how.decimal_comma)? {
             return Ok((jd, None));
         }
         let (mut date, mut time, mut offset) = (None, None, None);
         if let Some(written) = text(cell(&self.dt)) {
             let (d, t, o) = split_date_time(&written);
-            date = Some(parse_date(d, how.order)?);
-            time = t.map(parse_time).transpose()?;
-            offset = o.map(parse_offset).transpose()?;
+            (date, time) = (Some(d.to_string()), t.map(str::to_string));
+            // Hours, as written after the time; kept in seconds.
+            offset = o.map(parse_offset).transpose()?.map(|hours| hours * 3600.0);
         }
         if date.is_none()
             && let Some(written) = text(cell(&self.date))
         {
             // A date cell of a spreadsheet arrives with a midnight time after it.
-            date = Some(parse_date(split_date_time(&written).0, how.order)?);
+            date = Some(split_date_time(&written).0.to_string());
         }
-        if let Some(written) = text(cell(&self.time)) {
-            // A time cell of a spreadsheet may arrive with a date before it.
-            let (first, clock, _) = split_date_time(&written);
-            time = Some(parse_time(clock.unwrap_or(first))?);
+        match cell(&self.time) {
+            // A time written with a dot is read by a spreadsheet, and from a CSV file, as a
+            // number, which drops a final zero: 11.3 is 11.30, half past eleven.
+            Some(Value::Number(n)) => {
+                let written = n.as_f64().filter(|t| (0.0..=24.0).contains(t)).ok_or(format!("not a time: {n}"))?;
+                time = Some(format!("{:02}:{:02}", written.floor(), ((written - written.floor()) * 100.0).round()));
+            }
+            other => {
+                if let Some(written) = text(other) {
+                    // A time cell of a spreadsheet may arrive with a date before it.
+                    let (first, clock, _) = split_date_time(&written);
+                    time = Some(clock.unwrap_or(first).to_string());
+                }
+            }
         }
+        // An offset written with the time comes first; then a column of hours, of minutes, of seconds.
         if offset.is_none() {
             offset = match cell(&self.offset) {
                 Some(Value::Number(n)) => n.as_f64(),
                 other => text(other).map(|o| parse_offset(&o)).transpose()?,
-            };
-        }
-        let mut seconds_east = None;
-        if offset.is_none() {
-            seconds_east = number(cell(&self.tzo), how.decimal_comma)?;
-            if seconds_east.is_some_and(|s| s.abs() > 86_400.0) {
-                return Err("tzo is in seconds, within a day".into());
             }
+            .map(|hours| hours * 3600.0);
         }
-        let date = date.ok_or("no date")?;
-        let jd = julian_day(date, time.unwrap_or(0.0), offset.unwrap_or(0.0)) - seconds_east.unwrap_or(0.0) / 86_400.0;
-        // The offset that was applied, in seconds, to go back with the record.
-        Ok((jd, offset.map(|h| (h * 3600.0).round() as i64).or(seconds_east.map(|s| s.round() as i64))))
+        if offset.is_none() {
+            offset = number(cell(&self.offset_min), how.decimal_comma)?.map(|minutes| minutes * 60.0);
+        }
+        if offset.is_none() {
+            offset = number(cell(&self.tzo), how.decimal_comma)?;
+        }
+        if offset.is_some_and(|seconds| seconds.abs() > 86_400.0) {
+            return Err("the offset from UTC is more than a day".into());
+        }
+        let written = written_moment(&date.ok_or("no date")?, time.as_deref(), how.order)?;
+        let seconds_east = offset.map(|seconds| seconds.round() as i64);
+        // The offset that was applied goes back with the record, in seconds.
+        Ok(((written - chrono::Duration::seconds(seconds_east.unwrap_or(0))).to_jd(), seconds_east))
     }
 
     /// The place of a row: latitude and longitude.
@@ -672,14 +790,13 @@ impl FieldMap {
             return Ok((lat, lng));
         }
         let Some(both) = text(cell(&self.latlng)) else { return Err("no place".into()) };
-        // With a decimal comma the two numbers cannot also be parted by one.
-        let parts: Vec<&str> = both
-            .split(|c: char| c == ';' || c == '|' || c == '/' || c.is_whitespace() || (c == ',' && !how.decimal_comma))
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .collect();
+        // What parts the two numbers is worked out from the cell: a semicolon, bar or slash
+        // if it has one, and then any comma is a decimal one; else a comma or a space.
+        let strong = |c: char| c == ';' || c == '|' || c == '/';
+        let decimal_comma = how.decimal_comma || (both.contains(strong) && both.contains(','));
+        let parts: Vec<&str> = both.split(|c: char| strong(c) || c.is_whitespace() || (c == ',' && !decimal_comma)).map(str::trim).filter(|p| !p.is_empty()).collect();
         let [lat, lng] = parts[..] else { return Err(format!("not a latitude and a longitude: {both}")) };
-        let n = |part: &str| number(Some(&Value::String(part.to_string())), how.decimal_comma).map(|n| n.unwrap_or(f64::NAN));
+        let n = |part: &str| number(Some(&Value::String(part.to_string())), decimal_comma).map(|n| n.unwrap_or(f64::NAN));
         Ok((n(lat)?, n(lng)?))
     }
 
@@ -739,7 +856,18 @@ impl Items {
         let how = |role: &str| {
             let column = mapping.role(role).and_then(|fields| fields.dt.as_ref().or(fields.date.as_ref()));
             let order = fixed.unwrap_or_else(|| column.map_or(DateOrder::DMY, |c| detect_order(table.rows.iter().filter_map(|row| row.get(c)))));
-            Reading { order, decimal_comma: mapping.decimal_comma }
+            // Numbers written as text say for themselves whether they use a decimal comma.
+            let numbers: Vec<String> = mapping
+                .role(role)
+                .map(|fields| [&fields.lat, &fields.lng, &fields.alt].into_iter().flatten().collect::<Vec<_>>())
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|c| table.rows.iter().filter_map(move |row| row.get(c)))
+                .filter_map(|cell| cell.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect();
+            let written: Vec<&str> = numbers.iter().map(String::as_str).collect();
+            let decimal_comma = mapping.decimal_comma || detect_column_format(&written, PREVIEW_SCAN) == DecimalSeparator::Comma;
+            Reading { order, decimal_comma }
         };
         let readings: Vec<(&str, Reading)> = target.roles().iter().map(|role| (*role, how(role))).collect();
         let mut out = Self::default();
@@ -771,13 +899,14 @@ impl Items {
 }
 
 /// Names a column may go by, for each field a mapping can be guessed for.
-const SYNONYMS: [(&str, &[&str]); 11] = [
+const SYNONYMS: [(&str, &[&str]); 12] = [
     ("ref", &["ref", "reference", "id", "name", "full_name", "label", "title"]),
     ("dt", &["dt", "datetime", "date_time", "dob", "date_of_birth", "birth_datetime", "birth_date_time", "born", "timestamp"]),
     ("date", &["date", "birth_date", "birthdate", "day"]),
     ("time", &["time", "birth_time", "birthtime", "tob", "time_of_birth"]),
     ("jd", &["jd", "julian_day", "julian_date"]),
     ("offset", &["offset", "utc_offset", "tz_offset", "tz", "timezone", "time_zone", "gmt_offset"]),
+    ("offset_min", &["offset_min", "offset_mins", "offset_minutes", "utc_offset_minutes", "tz_minutes", "tzom"]),
     ("tzo", &["tzo", "tzos", "tz_seconds", "offset_seconds"]),
     ("lat", &["lat", "latitude"]),
     ("lng", &["lng", "lon", "long", "longitude"]),
@@ -803,7 +932,7 @@ fn guess(field: &str, keys: &[String], prefixes: &[String], suffixes: &[String])
 /// The likeliest mapping of one record's fields.
 fn guess_fields(keys: &[String], prefixes: &[String], suffixes: &[String]) -> FieldMap {
     let find = |field: &str| guess(field, keys, prefixes, suffixes);
-    let mut fields = FieldMap { reference: find("ref"), jd: find("jd"), offset: find("offset"), tzo: find("tzo"), alt: find("alt"), ..FieldMap::default() };
+    let mut fields = FieldMap { reference: find("ref"), jd: find("jd"), offset: find("offset"), offset_min: find("offset_min"), tzo: find("tzo"), alt: find("alt"), ..FieldMap::default() };
     // One way to the moment and one to the place: a single column where there is one.
     fields.dt = find("dt");
     if fields.dt.is_none() {
@@ -841,6 +970,7 @@ fn fields_json() -> Value {
         { "name": "time", "label": "Time", "group": "moment", "note": "The time of day that goes with the date column. Midnight without one." },
         { "name": "jd", "label": "Julian Day", "group": "moment", "note": "A Julian Day (UT), in place of a date." },
         { "name": "offset", "label": "UTC offset", "note": "Hours the written time is ahead of UTC: 5.5 or +05:30." },
+        { "name": "offset_min", "label": "UTC offset (minutes)", "note": "The same in minutes: 330 for +05:30." },
         { "name": "tzo", "label": "UTC offset (seconds)", "note": "The same in seconds: 19800 for +05:30. Any value within a day, so local solar time can be given." },
         { "name": "lat", "label": "Latitude", "group": "place", "note": "Degrees, north positive." },
         { "name": "lng", "label": "Longitude", "group": "place", "note": "Degrees, east positive." },
@@ -867,7 +997,8 @@ pub async fn preview(State(app): App, Q(q): Q, form: Multipart) -> Reply {
     let target = Target::from_key(target_key).ok_or_else(|| ApiError::bad(format!("unknown target: {target_key} (charts, pairs, one-to-many or many-to-many)")))?;
     let upload = upload(form, app.max_spreadsheet_bytes).await?;
     let given = upload.mapping.clone();
-    let table = table(&upload, given.clone().unwrap_or_default(), PREVIEW_ROWS).await?;
+    // More rows are read than are shown, so that the formats are judged on a fair sample.
+    let mut table = table(&upload, given.clone().unwrap_or_default(), PREVIEW_SCAN).await?;
     // The sheet and header row stay as the client chose them; only the fields are guessed.
     let mapping = match &given {
         Some(m) if target.roles().iter().any(|role| m.role(role).is_some()) => m.clone(),
@@ -879,6 +1010,9 @@ pub async fn preview(State(app): App, Q(q): Q, form: Multipart) -> Reply {
     };
     let suggested = given.as_ref() != Some(&mapping);
     let problems = mapping.problems(target, &table.keys);
+    // The formats are read off the cells as they were written, before times are tidied.
+    let formats = table.formats(&mapping, target);
+    table.time_strings(&mapping, target);
     let read = Items::read(&table, PREVIEW_ROWS, &mapping, target)?;
     // The mapping seen from the sheet's side: the field each column feeds, if any.
     let targets = mapping.column_targets(target);
@@ -890,13 +1024,13 @@ pub async fn preview(State(app): App, Q(q): Q, form: Multipart) -> Reply {
             json!({ "key": key, "sample": sample, "target": targets.get(key) })
         })
         .collect();
-    let rows: Vec<Value> = table.rows.iter().enumerate().map(|(i, row)| json!({ "row": table.row_number(i), "values": row })).collect();
+    let rows: Vec<Value> = table.rows.iter().take(PREVIEW_ROWS).enumerate().map(|(i, row)| json!({ "row": table.row_number(i), "values": row })).collect();
     Ok(Json(json!({
         "file": { "name": upload.name, "extension": upload.extension, "bytes": upload.bytes.len() },
         "sheets": table.sheets, "header_row": table.header_row, "first_row": table.first_row,
         "columns": columns, "rows": rows,
         "target": { "key": target.key(), "endpoint": target.endpoint(), "roles": target.roles(), "fields": fields_json() },
-        "mapping": mapping, "suggested": suggested, "problems": problems,
+        "mapping": mapping, "suggested": suggested, "problems": problems, "formats": formats,
         "items": read.items.iter().map(|(row, item)| json!({ "row": row, "item": item })).collect::<Vec<_>>(),
         "errors": read.errors, "blank": read.blank,
     })))
@@ -907,7 +1041,7 @@ pub async fn preview(State(app): App, Q(q): Q, form: Multipart) -> Reply {
 async fn items(upload: &Upload, target: Target, max: usize) -> Result<(Items, Table, Value), ApiError> {
     let given = upload.mapping.clone().unwrap_or_default();
     // One row more than may be used shows a sheet that is too long without reading it all.
-    let table = table(upload, given.clone(), max + 1).await?;
+    let mut table = table(upload, given.clone(), max + 1).await?;
     bulk::check_size(table.rows.len(), max)?;
     let mapping = if target.roles().iter().any(|role| given.role(role).is_some()) {
         given
@@ -919,6 +1053,7 @@ async fn items(upload: &Upload, target: Target, max: usize) -> Result<(Items, Ta
     if !problems.is_empty() {
         return Err(unprocessable(format!("the mapping does not fit the sheet: {}", problems.join("; "))));
     }
+    table.time_strings(&mapping, target);
     let read = Items::read(&table, table.rows.len(), &mapping, target)?;
     let about = json!({
         "file": upload.name, "rows": table.rows.len(), "used": read.items.len(), "blank": read.blank,
@@ -998,29 +1133,44 @@ mod tests {
 
     #[test]
     fn dates_times_and_offsets() {
-        let d = |t: &str| parse_date(t, DateOrder::DMY).map(|d| d.to_string());
-        assert_eq!(d("1999-12-23").as_deref(), Ok("1999-12-23"));
-        assert_eq!(d("23/12/1999").as_deref(), Ok("1999-12-23"));
-        assert_eq!(d("3.4.1999").as_deref(), Ok("1999-04-03"));
-        assert_eq!(parse_date("3/4/1999", DateOrder::MDY).map(|d| d.to_string()).as_deref(), Ok("1999-03-04"));
+        // What is written, as text again, for comparing.
+        let at = |date: &str, time: Option<&str>, order| written_moment(date, time, order).map(|m| m.format("%Y-%m-%d %H:%M:%S").to_string());
+        let d = |date: &str| at(date, None, DateOrder::DMY);
+        assert_eq!(d("1999-12-23").as_deref(), Ok("1999-12-23 00:00:00"));
+        assert_eq!(d("23/12/1999").as_deref(), Ok("1999-12-23 00:00:00"));
+        assert_eq!(d("3.4.1999").as_deref(), Ok("1999-04-03 00:00:00"));
+        assert_eq!(at("3/4/1999", None, DateOrder::MDY).as_deref(), Ok("1999-03-04 00:00:00"));
         // Incomplete and early dates are filled out; a year first is read so in any order.
-        assert_eq!((d("1876-9-5").as_deref(), d("1999-12").as_deref(), d("900-7-25").as_deref()), (Ok("1876-09-05"), Ok("1999-12-01"), Ok("0900-07-25")));
-        assert_eq!(parse_date("1999/12/23", DateOrder::MDY).map(|d| d.to_string()).as_deref(), Ok("1999-12-23"));
+        assert_eq!((d("1876-9-5").as_deref(), d("1999-12").as_deref(), d("900-7-25").as_deref()), (Ok("1876-09-05 00:00:00"), Ok("1999-12-01 00:00:00"), Ok("0900-07-25 00:00:00")));
+        assert_eq!(at("1999/12/23", None, DateOrder::MDY).as_deref(), Ok("1999-12-23 00:00:00"));
         assert!(d("1999-13-01").is_err() && d("yesterday").is_err() && d("").is_err());
+        // A date and a time from two cells, in local forms, make one moment.
+        assert_eq!(at("25.6.1954", Some("11.47"), DateOrder::DMY).as_deref(), Ok("1954-06-25 11:47:00"));
+        assert_eq!(at("12/25/2021", Some("3pm"), DateOrder::MDY).as_deref(), Ok("2021-12-25 15:00:00"));
+        assert_eq!(at("1999-12-23", Some("17"), DateOrder::DMY).as_deref(), Ok("1999-12-23 17:00:00"));
+        assert!(at("1999-12-23", Some("25:00"), DateOrder::DMY).is_err() && at("1999-12-23", Some("noon"), DateOrder::DMY).is_err());
         // The column's own dates settle the order; the day comes first when none does.
         let order = |dates: &[&str]| detect_order(dates.iter().map(|d| json!(d)).collect::<Vec<_>>().iter());
         assert_eq!((order(&["03/04/1999", "12/25/2021 10:00"]), order(&["03/04/1999", "25/12/2021"]), order(&["03/04/1999", "2021-12-25"])), (DateOrder::MDY, DateOrder::DMY, DateOrder::DMY));
-        assert_eq!((parse_time("17:45"), parse_time("5:45 PM"), parse_time("12:00am"), parse_time("11:23:19")), (Ok(63_900.0), Ok(63_900.0), Ok(0.0), Ok(40_999.0)));
-        assert_eq!(parse_time("17"), Ok(61_200.0));
-        assert!(parse_time("25:00").is_err() && parse_time("noon").is_err());
+        let t = |time: &str| clock_time(time);
+        assert_eq!((t("17:45").as_deref(), t("11.47").as_deref(), t("11.47.30").as_deref(), t("17:45:30.5").as_deref()), (Ok("17:45"), Ok("11:47"), Ok("11:47:30"), Ok("17:45:30.5")));
+        assert_eq!((t("2am").as_deref(), t("3pm").as_deref(), t("5:45 PM").as_deref(), t("12:00am").as_deref()), (Ok("02:00:00"), Ok("15:00:00"), Ok("17:45:00"), Ok("00:00:00")));
+        assert_eq!((t("12.30 p.m.").as_deref(), t("11:23:19 pm").as_deref()), (Ok("12:30:00"), Ok("23:23:19")));
+        // A twelve-hour time in any of its usual spellings.
+        for written in ["5:45 pm", "5:45pm", "5:45 PM", "5:45 pM", "5:45PM", "5.45 pm", "5.45pm", "5.45 P.M.", "05:45 Pm", " 5:45  pm ", "5:45:00 pm"] {
+            assert_eq!(t(written).as_deref(), Ok("17:45:00"), "{written}");
+        }
+        for written in ["5:45 am", "5:45am", "5:45 AM", "5.45 a.m.", "05:45Am"] {
+            assert_eq!(t(written).as_deref(), Ok("05:45:00"), "{written}");
+        }
+        assert!(t("13pm").is_err() && t("noon").is_err() && t("").is_err());
         assert_eq!((parse_offset("+05:30"), parse_offset("-0300"), parse_offset("2"), parse_offset("Z")), (Ok(5.5), Ok(-3.0), Ok(2.0), Ok(0.0)));
         assert_eq!(split_date_time("1973-04-17T11:23:19Z"), ("1973-04-17", Some("11:23:19"), Some("Z")));
         assert_eq!(split_date_time("1973-04-17 11:23+02:00"), ("1973-04-17", Some("11:23"), Some("+02:00")));
         assert_eq!(split_date_time("17/04/1973 5:45 pm"), ("17/04/1973", Some("5:45 pm"), None));
         assert_eq!(split_date_time("1973-04-17"), ("1973-04-17", None, None));
-        // J2000: 2000-01-01 12:00 UT is JD 2451545.0, and so is 13:00 one hour east of UTC.
-        let noon = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
-        assert_eq!((julian_day(noon, 43_200.0, 0.0), julian_day(noon, 46_800.0, 1.0)), (2_451_545.0, 2_451_545.0));
+        // J2000: 2000-01-01 12:00 UT is JD 2451545.0.
+        assert_eq!(written_moment("2000-01-01", Some("12:00"), DateOrder::DMY).map(|m| m.to_jd()), Ok(2_451_545.0));
     }
 
     #[test]
@@ -1075,7 +1225,8 @@ mod tests {
         let fields = FieldMap { latlng: Some("pob".into()), ..FieldMap::default() };
         let row: Map<String, Value> = [("pob".to_string(), json!("49,38; 12,45"))].into_iter().collect();
         assert_eq!(fields.place(&row, Reading { decimal_comma: true, ..HOW }), Ok((49.38, 12.45)));
-        assert!(fields.place(&row, HOW).is_err());
+        // The semicolon shows that the commas are decimal ones, without being told.
+        assert_eq!(fields.place(&row, HOW), Ok((49.38, 12.45)));
     }
 
     #[test]
@@ -1113,5 +1264,70 @@ mod tests {
         assert!(plain.problems(Target::Charts, &["name", "born", "lat", "lng", "sex"].map(String::from)).is_empty());
         let wrong = |columns: Value| serde_json::from_value::<Mapping>(json!({ "columns": columns })).unwrap().resolved().is_err();
         assert!(wrong(json!({ "x": "a.birthday" })) && wrong(json!({ "x": "dt", "y": "dt" })) && wrong(json!({ "x": "tags." })) && wrong(json!({ "x": 3 })));
+    }
+
+    #[test]
+    fn date_time_and_offset_in_three_columns() {
+        // Local forms, none of them ISO: the three columns together make the moment.
+        let t = table_of(
+            "name,date,time,offset_hrs,lat,lng\n\
+             Ann,25.6.1954,11.47,1,52.5,13.4\n\
+             Bob,3.4.1999,11.30,-5.5,40.7,-74.0\n\
+             Cy,31.12.2000,23.59.30,0,0,0\n",
+        );
+        let mapping: Mapping = serde_json::from_value(json!({ "columns": { "name": "ref", "date": "date", "time": "time", "offset_hrs": "offset", "lat": "lat", "lng": "lng" } })).unwrap();
+        let read = Items::read(&t, t.rows.len(), &mapping.resolved().unwrap(), Target::Charts).unwrap();
+        assert_eq!((read.items.len(), read.errors.len()), (3, 0), "{:?}", read.errors);
+        let jd = |i: usize| read.items[i].1["jd"].as_f64().unwrap();
+        let at = |iso: &str| written_moment(&iso[..10], Some(&iso[11..]), DateOrder::DMY).unwrap().to_jd();
+        // 11:47 at +1 is 10:47 UT; 11.30 is half past eleven, at -5.5 that is 17:00 UT.
+        assert_eq!((jd(0), jd(1), jd(2)), (at("1954-06-25 10:47:00"), at("1999-04-03 17:00:00"), at("2000-12-31 23:59:30")));
+        assert_eq!((read.items[0].1["tzo"].as_i64(), read.items[1].1["tzo"].as_i64()), (Some(3600), Some(-19800)));
+
+        // The offset in minutes, or in seconds, comes to the same.
+        let t = table_of("name,dob,mins,secs,lat,lng\nAnn,2000-01-01 5:30 pm,330,,19,72.8\nBob,2000-01-01 17.30,,19800,19,72.8\n");
+        assert_eq!(suggest(Target::Charts, &["offset_minutes".to_string()]).record.unwrap().offset_min.as_deref(), Some("offset_minutes"));
+        let mapping: Mapping = serde_json::from_value(json!({ "columns": { "name": "ref", "dob": "dt", "mins": "offset_min", "secs": "tzo", "lat": "lat", "lng": "lng" } })).unwrap();
+        let read = Items::read(&t, t.rows.len(), &mapping.resolved().unwrap(), Target::Charts).unwrap();
+        assert_eq!(read.errors.len(), 0, "{:?}", read.errors);
+        for (_, record) in &read.items {
+            assert_eq!((record["jd"].as_f64(), record["tzo"].as_i64()), (Some(2_451_545.0), Some(19800)));
+        }
+    }
+
+    #[test]
+    fn dotted_times_and_detected_formats() {
+        // A time written with a dot is read as a decimal on the way in, and loses a final zero.
+        let mut t = table_of("name,lat,lng,date,time\nAnn,49.4,12.4,6/11/1974,17.45\nBob,51.5,-0.1,25/3/1980,9.30\nCy,1,2,1/2/1990,0.05\n");
+        assert_eq!((&t.rows[0]["time"], &t.rows[1]["time"]), (&json!(17.45), &json!(9.3)));
+        let mapping = suggest(Target::Charts, &t.keys);
+        // Day first is settled by 25/3/1980; the separators are found, not asked for.
+        let formats = t.formats(&mapping, Target::Charts);
+        assert_eq!(formats["record"]["date"], json!({ "column": "date", "pattern": "d/m/Y", "order": "dmy", "separator": "/", "settled": true, "example": "6/11/1974" }));
+        assert_eq!((formats["record"]["time"]["pattern"].as_str(), formats["record"]["time"]["example"].as_str()), (Some("H.M"), Some("17.45")));
+        t.time_strings(&mapping, Target::Charts);
+        assert_eq!((&t.rows[0]["time"], &t.rows[1]["time"], &t.rows[2]["time"]), (&json!("17:45"), &json!("9:30"), &json!("0:05")));
+        let read = Items::read(&t, t.rows.len(), &mapping, Target::Charts).unwrap();
+        assert_eq!(read.errors.len(), 0, "{:?}", read.errors);
+        let jd = |i: usize| read.items[i].1["jd"].as_f64().unwrap();
+        let at = |iso: &str| written_moment(&iso[..10], Some(&iso[11..]), DateOrder::DMY).unwrap().to_jd();
+        assert_eq!((jd(0), jd(1), jd(2)), (at("1974-11-06 17:45"), at("1980-03-25 09:30"), at("1990-02-01 00:05")));
+
+        // Other shapes: month first settled by a 25th, an order nothing settles, years first, twelve-hour times.
+        let shape = |dates: &[&str]| {
+            let cells: Vec<Value> = dates.iter().map(|d| json!(d)).collect();
+            let format = DateFormat::detect(cells.iter());
+            (format.pattern(), format.settled || format.year_first)
+        };
+        assert_eq!(shape(&["3/4/1999", "12/25/2021"]), ("m/d/Y".to_string(), true));
+        assert_eq!(shape(&["3.4.1999", "5.6.2001"]), ("d.m.Y".to_string(), false));
+        assert_eq!(shape(&["1999-04-03", "2001-06-05 10:00"]), ("Y-m-d".to_string(), true));
+        let clock = |time: &str| time_format([json!(time)].iter()).map(|(pattern, _)| pattern);
+        assert_eq!((clock("17:45").as_deref(), clock("17:45:30").as_deref(), clock("5.45 pm").as_deref(), clock("3pm").as_deref()), (Some("H:M"), Some("H:M:S"), Some("h.M am/pm"), Some("h am/pm")));
+
+        // Numbers written as text with a decimal comma are read as such, without being told.
+        let t = table_of("name;lat;lng;dob\nAnn;49,3838;12,4470;2000-01-01\nBob;-33,9;151,2;2000-01-01\n");
+        let read = Items::read(&t, t.rows.len(), &suggest(Target::Charts, &t.keys), Target::Charts).unwrap();
+        assert_eq!((read.errors.len(), read.items.first().map(|(_, r)| r["lat"].as_f64())), (0, Some(Some(49.3838))), "{:?} {:?}", read.errors, t.rows);
     }
 }

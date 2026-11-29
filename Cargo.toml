@@ -19,6 +19,7 @@ dotenvy = "0.15.7"
 is-truthy = "0.1.2"
 spreadsheet-to-json = "0.5.3"
 fuzzy-datetime = "0.1.5"
+alphanumeric = { version = "0.2.0", features = ["cell_analysis"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

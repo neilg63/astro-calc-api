@@ -33,6 +33,7 @@ dependencies = [
 name = "astro-calc-api"
 version = "0.1.0"
 dependencies = [
+ "alphanumeric",
  "astro-calc-core",
  "axum",
  "chrono",

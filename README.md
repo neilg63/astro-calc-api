@@ -693,7 +693,10 @@ both times.
    values), its first 20 `rows`, the `sheets` of a workbook, and a `mapping`: the one sent,
    or one guessed from the column names (`suggested` is then `true`). `problems` lists what
    keeps the mapping from fitting, and `items` and `errors` show the first rows as the
-   records the mapping makes of them.
+   records the mapping makes of them. `formats` says how each record's date and time
+   columns were found to be written, judged on the first 1,000 rows: for the dates a
+   `pattern` such as `d/m/Y`, its `order` and `separator`, an `example`, and whether any
+   date `settled` the order; for the times a `pattern` such as `H.M` or `h:M am/pm`.
 2. **Calculate.** The matching `…/sheet` endpoint, with the mapping corrected as needed.
    The reply is that of the JSON endpoint, plus `sheet`: the file's name, the `rows` read,
    how many were `used` and how many were `blank`, and the mapping applied. A row that
@@ -722,7 +725,7 @@ A column is named by its key: the header in snake case, so "Birth Date" is `birt
 | `sheet` | The worksheet, by name or by position from 0. The first by default |
 | `header_row` | The row with the column headers, counted from 1. The first by default |
 | `date_order` | How `03/04/1999` is read: `dmy` or `mdy`. Left out (or `auto`), the order is worked out from the column's own dates, day first if none of them settles it. A date that starts with the year is always read as such |
-| `decimal_comma` | `true` where numbers written as text use a comma: `49,3838` |
+| `decimal_comma` | `true` to read every comma in a number as a decimal one. Seldom needed: a decimal comma is recognised from the column's own numbers |
 | `record` | The fields of each row's record. For pairs, `a` and `b` instead, each with the same fields |
 | `source_row` | One-to-many: the sheet row holding the source. The first usable row by default |
 | `columns` | The same mapping the other way round, column to field, in place of `record`, `a` and `b`: see below |
@@ -756,24 +759,29 @@ The fields of a record can be spread over the columns in more than one way:
 |---|---|
 | `ref` | The record's name or id. Without one, a record is named after its row: `row-7` |
 | `dt` | Date and time together: `1999-12-23 17:45`, `1999-12-23T17:45:00Z`, `23/12/1999 5:45 pm`, or a spreadsheet's date-time cell. UTC unless it ends in an offset (`+02:00`) or an offset column is mapped. Incomplete values are filled out: `1876-9-5 17` is 17:00 on 5 September |
-| `date`, `time` | The date and the time of day in separate columns. Midnight without `time` |
+| `date`, `time` | The date and the time of day in separate columns, joined into one moment, with `offset` or `tzo` if mapped: `25.6.1954`, `11.47` and `1` are 10:47 UT on 25 June 1954. Midnight without `time`. A time may be parted by dots (`17.45`: such a time reaches the API as a decimal, from a CSV file as from a spreadsheet, and is read as hours and minutes, so `17.3` is 17:30), may be on a twelve-hour clock (`3pm`, `5:45 PM`) and may be incomplete (`17`) |
 | `jd` | A Julian Day, in place of a date. Always UT: offsets do not apply to it |
 | `offset` | Hours the written time is ahead of UTC: `5.5`, `+05:30` |
+| `offset_min` | The same in minutes: `330` |
 | `tzo` | The same in seconds, as a record's `tzo`: `19800` |
 | `lat`, `lng` | Latitude and longitude in separate columns |
-| `latlng` | Both in one column: `49.38, 12.45`, or parted by a semicolon, a slash or a space. With `decimal_comma`, not by a comma |
+| `latlng` | Both in one column: `49.38, 12.45`, or parted by a semicolon, a bar, a slash or a space. Where one of the first three parts them, commas are decimal ones: `49,38; 12,45` |
 | `alt` | Altitude in metres |
 | `tags` | An object of tag name to column: `{ "gender": "gender", "height": "height_range" }` puts those two columns at `tags.gender` and `tags.height`. A column whose cells hold several values is given as `{ "column": "interests", "split": "," }`, and its tag is then a list |
 
 A record needs a moment (`dt`, `date` or `jd`) and a place (`lat` and `lng`, or `latlng`).
-Times are UTC unless the cell or an offset column says otherwise. A row with nothing in
+Times are UTC unless the cell or an offset column says otherwise; whichever way the offset is given, it comes back with the record as `tzo`, in seconds. A row with nothing in
 those columns is passed over and counted as `blank`. Place names are not looked up:
 coordinates are needed.
 
 ```bash
-curl -F file=@people.xlsx 'http://127.0.0.1:8087/bulk/sheet/preview?target=charts'
-curl -F file=@people.xlsx -F 'mapping={"record":{"ref":"name","dt":"born","lat":"lat","lng":"lng"}}' 'http://127.0.0.1:8087/bulk/charts/sheet?bodies=su,mo'
+curl -F file=@sample-data/people-1000.csv 'http://127.0.0.1:8087/bulk/sheet/preview?target=charts'
+curl -F file=@sample-data/people-1000.csv -F 'mapping={"columns":{"name":"ref","date":"date","time":"time","lat":"lat","lng":"lng"}}' 'http://127.0.0.1:8087/bulk/charts/sheet?bodies=su,mo'
 ```
+
+`sample-data/` holds a sheet to try this with, as `people-1000.csv` and `people-1000.xlsx`:
+a thousand invented people with `name`, `lat`, `lng`, a `date` written day first
+(`12/9/1930`) and a `time` written with a dot (`12.47`).
 
 ## Examples
 
