@@ -353,10 +353,11 @@ impl Mapping {
     fn date_order(&self, role: &str) -> Result<Option<DateOrder>, ApiError> {
         let given = self.role(role).and_then(|fields| fields.date_order.as_deref()).or(self.date_order.as_deref());
         match given.map(|o| o.trim().to_ascii_lowercase()).as_deref() {
-            None | Some("") | Some("auto") | Some("ymd") => Ok(None),
+            None | Some("") | Some("auto") => Ok(None),
+            Some("ymd") => Ok(Some(DateOrder::YMD)),
             Some("dmy") => Ok(Some(DateOrder::DMY)),
             Some("mdy") => Ok(Some(DateOrder::MDY)),
-            Some(other) => Err(ApiError::bad(format!("a date format must be dmy, mdy or auto, not {other}"))),
+            Some(other) => Err(ApiError::bad(format!("a date format must be dmy, mdy, ymd or auto, not {other}"))),
         }
     }
 
@@ -1423,6 +1424,14 @@ mod tests {
         };
         assert_eq!(with(json!("date"), json!("time")), (vec![at("1999-04-03 17:45"), at("2001-06-05 09:50")], json!("17:45")));
         assert_eq!(with(json!({ "field": "date", "format": "mdy" }), json!("time")).0, vec![at("1999-03-04 17:45"), at("2001-05-06 09:50")]);
+        // Year first is honoured too: these dates are not written so, and say as much.
+        let t = table_of(csv);
+        let ymd = serde_json::from_value::<Mapping>(json!({ "columns": { "name": "ref", "lat": "lat", "lng": "lng", "date": { "field": "date", "format": "ymd" } } })).unwrap().resolved().unwrap();
+        let read = Items::read(&t, t.rows.len(), &ymd, Target::Charts).unwrap();
+        assert_eq!((read.items.len(), read.errors[0]["error"].as_str()), (0, Some("Ann: not a date: 3/4/1999")));
+        let iso = table_of("name,lat,lng,date\nAnn,1,2,1999-04-03\nBob,1,2,2001/6/5\n");
+        let read = Items::read(&iso, 2, &ymd, Target::Charts).unwrap();
+        assert_eq!(read.items.iter().map(|(_, r)| r["jd"].as_f64().unwrap()).collect::<Vec<_>>(), vec![at("1999-04-03 00:00"), at("2001-06-05 00:00")]);
         // 17.45 hours is 17:27; 9.5 hours is 9:30.
         assert_eq!(with(json!("date"), json!({ "field": "time", "format": "decimal" })), (vec![at("1999-04-03 17:27"), at("2001-06-05 09:30")], json!("17:27:00")));
         // The sheet says the times are bare numbers, so the client knows to ask.

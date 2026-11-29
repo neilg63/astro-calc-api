@@ -753,6 +753,22 @@ a pair and bare otherwise. `tags.x` makes the column tag `x`; `tags.x[]` makes i
 cell parted on commas. Two columns may not feed the same field. A preview gives the mapping
 in this form too: each of its `columns` has a `target`.
 
+A date or time column can say how it is written, by giving the field as an object:
+
+```json
+{ "columns": {
+    "born": { "field": "date", "format": "mdy" },
+    "hour": { "field": "time", "format": "decimal" }
+} }
+```
+
+| Field | `format` | Meaning |
+|---|---|---|
+| `date`, `dt` | `dmy`, `mdy`, `ymd` | The order of a date. One that begins with the year (three digits or more) is read as `ymd` whatever is given; the others follow this. Without it the column's own dates decide, as the preview's `formats` reports |
+| `time` | `decimal` | The column holds hours as a decimal number: `17.45` is 17:27. Without it `17.45` is a time written with a dot, 17:45. The preview's `formats` marks a time column `numeric` where the question arises |
+
+In the field-to-column form the same are a record's `date_order` and `time_format`.
+
 The fields of a record can be spread over the columns in more than one way:
 
 | Field | Column holds |
