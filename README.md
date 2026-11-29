@@ -727,6 +727,7 @@ A column is named by its key: the header in snake case, so "Birth Date" is `birt
 | `date_order` | How `03/04/1999` is read: `dmy` or `mdy`. Left out (or `auto`), the order is worked out from the column's own dates, day first if none of them settles it. A date that starts with the year is always read as such |
 | `decimal_comma` | `true` to read every comma in a number as a decimal one. Seldom needed: a decimal comma is recognised from the column's own numbers |
 | `record` | The fields of each row's record. For pairs, `a` and `b` instead, each with the same fields |
+| `tzo` | The offset from UTC, in seconds, of every time that has none of its own (none written after it, none in an offset column): `19800` for a sheet of times kept at +05:30. Such times are UTC without it |
 | `source_row` | One-to-many: the sheet row holding the source. The first usable row by default |
 | `columns` | The same mapping the other way round, column to field, in place of `record`, `a` and `b`: see below |
 

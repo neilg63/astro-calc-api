@@ -176,6 +176,11 @@ pub struct Mapping {
     /// and `b`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<Map<String, Value>>,
+    /// The offset from UTC, in seconds, of every time that has none of its own: no offset
+    /// written after it, and none in an offset column. `19800` for a sheet of times kept at
+    /// +05:30. Without it such times are UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tzo: Option<i64>,
 }
 
 impl FieldMap {
@@ -781,6 +786,8 @@ struct Reading {
     decimal_comma: bool,
     /// Whether a time held as a number is hours as a decimal, not hours and minutes.
     decimal_hours: bool,
+    /// The offset from UTC, in seconds, of a time with none of its own.
+    default_offset: Option<f64>,
 }
 
 impl FieldMap {
@@ -842,6 +849,10 @@ impl FieldMap {
         }
         if offset.is_none() {
             offset = number(cell(&self.tzo), how.decimal_comma)?;
+        }
+        // The sheet's own offset stands in where the row has none.
+        if offset.is_none() {
+            offset = how.default_offset;
         }
         if offset.is_some_and(|seconds| seconds.abs() > 86_400.0) {
             return Err("the offset from UTC is more than a day".into());
@@ -924,6 +935,9 @@ impl Items {
             mapping.date_order(role)?;
             mapping.decimal_hours(role)?;
         }
+        if mapping.tzo.is_some_and(|tzo| tzo.abs() > 86_400) {
+            return Err(ApiError::bad("tzo is in seconds, within a day"));
+        }
         // Each record's date column has its own order, worked out from the whole column.
         let how = |role: &str| {
             let column = mapping.role(role).and_then(|fields| fields.dt.as_ref().or(fields.date.as_ref()));
@@ -939,7 +953,7 @@ impl Items {
                 .collect();
             let written: Vec<&str> = numbers.iter().map(String::as_str).collect();
             let decimal_comma = mapping.decimal_comma || detect_column_format(&written, PREVIEW_SCAN) == DecimalSeparator::Comma;
-            Reading { order, decimal_comma, decimal_hours: mapping.decimal_hours(role).unwrap_or(false) }
+            Reading { order, decimal_comma, decimal_hours: mapping.decimal_hours(role).unwrap_or(false), default_offset: mapping.tzo.map(|tzo| tzo as f64) }
         };
         let readings: Vec<(&str, Reading)> = target.roles().iter().map(|role| (*role, how(role))).collect();
         let mut out = Self::default();
@@ -1201,7 +1215,7 @@ mod tests {
         Table::read(file.path(), "csv", &Mapping::default(), 1000).unwrap()
     }
 
-    const HOW: Reading = Reading { order: DateOrder::DMY, decimal_comma: false, decimal_hours: false };
+    const HOW: Reading = Reading { order: DateOrder::DMY, decimal_comma: false, decimal_hours: false, default_offset: None };
 
     #[test]
     fn dates_times_and_offsets() {
@@ -1444,5 +1458,20 @@ mod tests {
         };
         assert!(wrong(json!({ "date": { "field": "date", "format": "ydm" }, "lat": "lat", "lng": "lng" })));
         assert!(wrong(json!({ "lat": { "field": "lat", "format": "dmy" } })) && wrong(json!({ "date": { "format": "dmy" } })));
+    }
+
+    #[test]
+    fn an_offset_for_the_whole_sheet() {
+        // Local times with no offset of their own take the sheet's; a row's own offset comes first.
+        let t = table_of("name,lat,lng,born,tz\nAnn,1,2,1/1/2000 17.30,\nBob,1,2,1/1/2000 13.00,1\nCy,1,2,2000-01-01T12:00:00Z,\n");
+        let mapping = |tzo: Value| serde_json::from_value::<Mapping>(json!({ "tzo": tzo, "columns": { "name": "ref", "lat": "lat", "lng": "lng", "born": "dt", "tz": "offset" } })).unwrap().resolved().unwrap();
+        let read = Items::read(&t, t.rows.len(), &mapping(json!(19800)), Target::Charts).unwrap();
+        assert_eq!(read.errors.len(), 0, "{:?}", read.errors);
+        let got: Vec<(Option<f64>, Option<i64>)> = read.items.iter().map(|(_, r)| (r["jd"].as_f64(), r["tzo"].as_i64())).collect();
+        assert_eq!(got, [(Some(2_451_545.0), Some(19800)), (Some(2_451_545.0), Some(3600)), (Some(2_451_545.0), Some(0))]);
+        // Without it the first is UTC as written, and carries no offset.
+        let read = Items::read(&t, 1, &mapping(Value::Null), Target::Charts).unwrap();
+        assert_eq!((read.items[0].1["jd"].as_f64(), read.items[0].1.get("tzo")), (Some(2_451_545.0 + 5.5 / 24.0), None));
+        assert!(Items::read(&t, 1, &mapping(json!(90000)), Target::Charts).is_err());
     }
 }
