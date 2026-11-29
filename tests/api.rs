@@ -1090,3 +1090,20 @@ async fn bulk_sheet_tags() {
     let records = serde_json::json!([{ "ref": "x", "lat": 1.0, "lng": 2.0, "jd": 2_451_545.0, "tags": { "interests": ["chess", "rowing"] } }]);
     assert_eq!(post(&s, "/bulk/charts?bodies=su&tags=interests:chess", records).await.1["count"].as_u64(), Some(1));
 }
+
+#[tokio::test]
+async fn bulk_sheet_size_limit() {
+    let Some(s) = state() else { return };
+    assert_eq!(s.max_spreadsheet_bytes, 2 * 1024 * 1024);
+    // Just over the default 2 MB: refused before anything is read.
+    let big = format!("name,dob,lat,lng\n{}", "Ann,2000-01-01,1,2\n".repeat(2 * 1024 * 1024 / 19 + 1));
+    let (status, v) = post_form(&s, "/bulk/sheet/preview", ("big.csv", &big), &[]).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("limit 2 MB"), "{v}");
+    assert_eq!(post_form(&s, "/bulk/charts/sheet", ("big.csv", &big), &[]).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    // A server set to allow less refuses a file the default would take.
+    let small = Arc::new(AppState { max_spreadsheet_bytes: 64, ..AppState::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../astro-calc-core/data")).unwrap() });
+    let people = "name,dob,lat,lng\nAnn,2000-01-01 12:00,49.4,12.4\nBob,1990-06-15 06:30,51.5,-0.1\nCy,1985-03-02,40.4,-3.7\n";
+    assert_eq!(post_form(&small, "/bulk/sheet/preview", ("people.csv", people), &[]).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(post_form(&s, "/bulk/sheet/preview", ("people.csv", people), &[]).await.0, StatusCode::OK);
+}

@@ -33,6 +33,7 @@ at start-up; a variable set in the real environment overrides the same one in `.
 | `ASTRO_STATION_TABLE` | `stations.bin` in the data folder | Pre-computed station table |
 | `HOST` | `127.0.0.1` | IP address to listen on |
 | `PORT` | `8087` | Port to listen on |
+| `MAX_SPREADSHEET_UPLOAD_MB` | `2` | Largest spreadsheet the bulk endpoints accept, in megabytes (fractions allowed, at most 60). A larger file is refused with a 413 |
 
 If the station table (built by the core crate's `build_station_table` example) is present
 and matches the ephemeris, station lookups use it; otherwise they are computed live.
@@ -680,7 +681,7 @@ JSON endpoints.
 
 | Form part | Meaning |
 |---|---|
-| `file` | The spreadsheet: `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv` or `.tsv`, up to 8 MB. Its name must carry the extension |
+| `file` | The spreadsheet: `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv` or `.tsv`, up to 2 MB unless `MAX_SPREADSHEET_UPLOAD_MB` sets another limit. Its name must carry the extension |
 | `mapping` | JSON saying which column feeds each field. Optional: without one, the columns are guessed from their names |
 | `source` | One-to-many only: the source record as JSON, when it is not a row of the sheet |
 

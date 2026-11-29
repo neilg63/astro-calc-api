@@ -24,6 +24,8 @@ use axum::routing::{get, post};
 pub struct AppState {
     pub eph: Ephemeris,
     pub stations: Option<StationTable>,
+    /// Largest spreadsheet the bulk endpoints accept, in bytes.
+    pub max_spreadsheet_bytes: usize,
 }
 
 impl AppState {
@@ -39,7 +41,8 @@ impl AppState {
     pub fn load_with_table(data_dir: impl AsRef<Path>, table: impl AsRef<Path>) -> Result<Self, EphemError> {
         let eph = Ephemeris::open_dir(&data_dir)?;
         let stations = StationTable::open(table).ok().filter(|t| t.matches(&eph));
-        Ok(Self { eph, stations })
+        let max_spreadsheet_bytes = (config::DEFAULT_MAX_SPREADSHEET_UPLOAD_MB * 1024.0 * 1024.0) as usize;
+        Ok(Self { eph, stations, max_spreadsheet_bytes })
     }
 }
 

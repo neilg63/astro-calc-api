@@ -15,7 +15,15 @@ pub struct Config {
     pub host: IpAddr,
     /// `PORT`: port to listen on. Default `8087`.
     pub port: u16,
+    /// `MAX_SPREADSHEET_UPLOAD_MB`: largest spreadsheet the bulk endpoints accept, in
+    /// megabytes; fractions are allowed. Default `2`.
+    pub max_spreadsheet_upload_mb: f64,
 }
+
+/// The largest spreadsheet accepted unless `MAX_SPREADSHEET_UPLOAD_MB` says otherwise, in megabytes.
+pub const DEFAULT_MAX_SPREADSHEET_UPLOAD_MB: f64 = 2.0;
+/// The most `MAX_SPREADSHEET_UPLOAD_MB` may be: the whole request must fit the bulk body limit.
+pub const MOST_SPREADSHEET_UPLOAD_MB: f64 = 60.0;
 
 impl Config {
     /// Loads `.env` if there is one, then reads the settings from the environment.
@@ -41,7 +49,19 @@ impl Config {
             Some(p) => p.parse().map_err(|_| format!("PORT is not a port number: {p}"))?,
             None => 8087,
         };
-        Ok(Self { data_dir, station_table, host, port })
+        let max_spreadsheet_upload_mb = match get("MAX_SPREADSHEET_UPLOAD_MB") {
+            Some(mb) => match mb.parse::<f64>() {
+                Ok(size) if size > 0.0 && size <= MOST_SPREADSHEET_UPLOAD_MB => size,
+                _ => return Err(format!("MAX_SPREADSHEET_UPLOAD_MB must be a number above 0 and at most {MOST_SPREADSHEET_UPLOAD_MB}: {mb}")),
+            },
+            None => DEFAULT_MAX_SPREADSHEET_UPLOAD_MB,
+        };
+        Ok(Self { data_dir, station_table, host, port, max_spreadsheet_upload_mb })
+    }
+
+    /// The largest spreadsheet accepted, in bytes.
+    pub fn max_spreadsheet_bytes(&self) -> usize {
+        (self.max_spreadsheet_upload_mb * 1024.0 * 1024.0) as usize
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -58,6 +78,10 @@ mod tests {
         let none = Config::from_lookup(|_| None).unwrap();
         assert_eq!((none.data_dir.to_str(), none.station_table.to_str(), none.port), (Some("data"), Some("data/stations.bin"), 8087));
         assert_eq!(none.address().to_string(), "127.0.0.1:8087");
+        assert_eq!((none.max_spreadsheet_upload_mb, none.max_spreadsheet_bytes()), (2.0, 2 * 1024 * 1024));
+        let size = |mb: &str| Config::from_lookup(|k| (k == "MAX_SPREADSHEET_UPLOAD_MB").then(|| mb.to_string())).map(|c| c.max_spreadsheet_bytes());
+        assert_eq!((size("5"), size(" 0.5 ")), (Ok(5 * 1024 * 1024), Ok(512 * 1024)));
+        assert!(size("0").is_err() && size("-1").is_err() && size("big").is_err() && size("500").is_err());
         let set = Config::from_lookup(|k| match k {
             "ASTRO_DATA_DIR" => Some("/srv/eph".into()),
             "HOST" => Some("0.0.0.0".into()),
