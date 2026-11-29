@@ -130,6 +130,14 @@ pub struct FieldMap {
     /// and its tag is then the list of them.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub tags: Map<String, Value>,
+    /// How this record's dates are read where they do not begin with the year: `dmy` or
+    /// `mdy`. Without it the mapping's own `date_order` applies, or the column decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_order: Option<String>,
+    /// `decimal` where the time column holds hours as a decimal number, so that `17.45` is
+    /// 17:27. Without it `17.45` is a time written with a dot: 17:45.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_format: Option<String>,
 }
 
 /// How a sheet is read and fitted to the records of a bulk request.
@@ -265,11 +273,19 @@ impl Mapping {
         let Some(columns) = self.columns.take() else { return Ok(self.normalised()) };
         let (mut record, mut a, mut b) = (None, None, None);
         for (column, path) in &columns {
-            let path = match path {
-                Value::String(path) if !path.trim().is_empty() => path.trim(),
-                Value::Null | Value::String(_) => continue,
+            // The field alone, or with how the column is written: { "field": "a.date", "format": "mdy" }.
+            let (path, format) = match path {
+                Value::String(path) => (path.trim(), None),
+                Value::Object(given) => match given.get("field") {
+                    Some(Value::String(path)) => (path.trim(), given.get("format").and_then(Value::as_str).map(str::trim).filter(|f| !f.is_empty())),
+                    _ => return Err(ApiError::bad(format!("columns.{column}: an object needs a \"field\", such as \"a.date\""))),
+                },
+                Value::Null => continue,
                 _ => return Err(ApiError::bad(format!("columns.{column}: the field must be text, such as \"a.ref\""))),
             };
+            if path.is_empty() {
+                continue;
+            }
             let (fields, field) = match path.split_once('.') {
                 Some(("a", field)) => (&mut a, field),
                 Some(("b", field)) => (&mut b, field),
@@ -303,6 +319,12 @@ impl Mapping {
             if let Some(other) = slot.replace(column.clone()) {
                 return Err(ApiError::bad(format!("columns \"{other}\" and \"{column}\" both map to {path}")));
             }
+            match (field, format) {
+                ("dt" | "date", Some(format)) => fields.date_order = Some(format.to_string()),
+                ("time", Some(format)) => fields.time_format = Some(format.to_string()),
+                (_, Some(_)) => return Err(ApiError::bad(format!("columns.{column}: only a date or a time column has a format"))),
+                _ => {}
+            }
         }
         (self.record, self.a, self.b) = (record, a, b);
         Ok(self.normalised())
@@ -326,13 +348,24 @@ impl Mapping {
         targets
     }
 
-    /// The order the client fixed for dates that do not begin with the year, if it did.
-    fn date_order(&self) -> Result<Option<DateOrder>, ApiError> {
-        match self.date_order.as_deref().map(|o| o.trim().to_ascii_lowercase()).as_deref() {
-            None | Some("") | Some("auto") => Ok(None),
+    /// The order the client fixed for a record's dates that do not begin with the year, if
+    /// it did: the record's own, or else the mapping's.
+    fn date_order(&self, role: &str) -> Result<Option<DateOrder>, ApiError> {
+        let given = self.role(role).and_then(|fields| fields.date_order.as_deref()).or(self.date_order.as_deref());
+        match given.map(|o| o.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("auto") | Some("ymd") => Ok(None),
             Some("dmy") => Ok(Some(DateOrder::DMY)),
             Some("mdy") => Ok(Some(DateOrder::MDY)),
-            Some(other) => Err(ApiError::bad(format!("date_order must be dmy, mdy or auto, not {other}"))),
+            Some(other) => Err(ApiError::bad(format!("a date format must be dmy, mdy or auto, not {other}"))),
+        }
+    }
+
+    /// Whether a record's time column holds hours as a decimal number.
+    fn decimal_hours(&self, role: &str) -> Result<bool, ApiError> {
+        match self.role(role).and_then(|fields| fields.time_format.as_deref()).map(|f| f.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("auto") | Some("clock") => Ok(false),
+            Some("decimal") => Ok(true),
+            Some(other) => Err(ApiError::bad(format!("a time format must be decimal, clock or auto, not {other}"))),
         }
     }
 
@@ -481,16 +514,16 @@ impl Table {
     /// Makes time strings of the times that were read as numbers. A time written with a dot,
     /// `17.45`, reaches here as a decimal, from a CSV file and from a spreadsheet alike, and
     /// has lost any final zero on the way: 17.3 was 17.30. Each becomes `17:45`, `17:30`.
+    /// Where the mapping says the column holds decimal hours, 17.45 becomes `17:27:00`.
     fn time_strings(&mut self, mapping: &Mapping, target: Target) {
-        let columns: Vec<&String> = target.roles().iter().filter_map(|role| mapping.role(role)?.time.as_ref()).collect();
+        let columns: Vec<(&String, bool)> =
+            target.roles().iter().filter_map(|role| Some((mapping.role(role)?.time.as_ref()?, mapping.decimal_hours(role).unwrap_or(false)))).collect();
         for row in &mut self.rows {
-            for column in &columns {
+            for (column, decimal_hours) in &columns {
                 let Some(cell) = row.get_mut(column.as_str()) else { continue };
-                if let Some(written) = cell.as_f64().filter(|t| cell.is_number() && (0.0..=24.0).contains(t)) {
-                    let minutes = ((written - written.floor()) * 100.0).round();
-                    if minutes < 60.0 {
-                        *cell = json!(format!("{}:{:02}", written.floor(), minutes));
-                    }
+                let written = if cell.is_number() { cell.as_f64() } else { cell.as_str().filter(|_| *decimal_hours).and_then(|t| t.trim().parse().ok()) };
+                if let Some(clock) = written.and_then(|hours| number_time(hours, *decimal_hours)) {
+                    *cell = json!(clock);
                 }
             }
         }
@@ -502,7 +535,10 @@ impl Table {
         let of = |role: &&str| {
             let fields = mapping.role(role)?;
             let date = fields.dt.as_ref().or(fields.date.as_ref()).map(|c| DateFormat::detect(cells(c).into_iter()).json(c));
-            let time = fields.time.as_ref().and_then(|c| time_format(cells(c).into_iter()).map(|(pattern, example)| json!({ "column": c, "pattern": pattern, "example": example })));
+            let time = fields.time.as_ref().and_then(|c| {
+                let (pattern, example) = time_format(cells(c).into_iter())?;
+                Some(json!({ "column": c, "pattern": pattern, "example": example, "numeric": times_are_numbers(cells(c).into_iter()) }))
+            });
             Some(((*role).to_string(), json!({ "date": date, "time": time })))
         };
         Value::Object(target.roles().iter().filter_map(of).collect())
@@ -522,6 +558,20 @@ fn tag_source(tag: &Value) -> Option<(&str, Option<&str>)> {
         Value::Object(source) => Some((source.get("column")?.as_str()?, source.get("split").and_then(Value::as_str).filter(|s| !s.is_empty()))),
         _ => None,
     }
+}
+
+/// A time held as a number, as a time string. Hours and minutes parted by a dot unless the
+/// number is `decimal_hours`: 17.3 is `17:30` the first way and `17:18:00` the second.
+fn number_time(written: f64, decimal_hours: bool) -> Option<String> {
+    if !(0.0..=24.0).contains(&written) {
+        return None;
+    }
+    if decimal_hours {
+        let seconds = (written * 3600.0).round() as u32;
+        return Some(format!("{}:{:02}:{:02}", seconds / 3600, seconds % 3600 / 60, seconds % 60));
+    }
+    let minutes = ((written - written.floor()) * 100.0).round();
+    (minutes < 60.0).then(|| format!("{}:{:02}", written.floor(), minutes))
 }
 
 /// A cell as text: trimmed, and nothing for an empty one.
@@ -671,6 +721,19 @@ fn time_format<'a>(mut cells: impl Iterator<Item = &'a Value>) -> Option<(String
     Some((if half { format!("{pattern} am/pm") } else { pattern }, example))
 }
 
+/// Whether every time in a column is a bare number, such as 17.45: it may then be hours and
+/// minutes parted by a dot, or hours as a decimal, and only the client can say which.
+fn times_are_numbers<'a>(cells: impl Iterator<Item = &'a Value>) -> bool {
+    let mut any = false;
+    for written in cells.filter_map(|cell| text(Some(cell))) {
+        if written.parse::<f64>().is_err() {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 
 /// An offset from UTC in hours: `5.5`, `+05:30`, `-0300`, `Z`.
 fn parse_offset(text: &str) -> Result<f64, String> {
@@ -715,6 +778,8 @@ struct Reading {
     /// The order of a date that does not begin with the year.
     order: DateOrder,
     decimal_comma: bool,
+    /// Whether a time held as a number is hours as a decimal, not hours and minutes.
+    decimal_hours: bool,
 }
 
 impl FieldMap {
@@ -749,14 +814,17 @@ impl FieldMap {
             // A time written with a dot is read by a spreadsheet, and from a CSV file, as a
             // number, which drops a final zero: 11.3 is 11.30, half past eleven.
             Some(Value::Number(n)) => {
-                let written = n.as_f64().filter(|t| (0.0..=24.0).contains(t)).ok_or(format!("not a time: {n}"))?;
-                time = Some(format!("{:02}:{:02}", written.floor(), ((written - written.floor()) * 100.0).round()));
+                time = Some(n.as_f64().and_then(|written| number_time(written, how.decimal_hours)).ok_or(format!("not a time: {n}"))?);
             }
             other => {
                 if let Some(written) = text(other) {
-                    // A time cell of a spreadsheet may arrive with a date before it.
-                    let (first, clock, _) = split_date_time(&written);
-                    time = Some(clock.unwrap_or(first).to_string());
+                    if let Some(clock) = written.parse::<f64>().ok().filter(|_| how.decimal_hours).and_then(|hours| number_time(hours, true)) {
+                        time = Some(clock);
+                    } else {
+                        // A time cell of a spreadsheet may arrive with a date before it.
+                        let (first, clock, _) = split_date_time(&written);
+                        time = Some(clock.unwrap_or(first).to_string());
+                    }
                 }
             }
         }
@@ -851,11 +919,14 @@ pub struct Items {
 impl Items {
     /// Reads `rows` (all of them, or the first few for a preview) by the mapping.
     fn read(table: &Table, rows: usize, mapping: &Mapping, target: Target) -> Result<Self, ApiError> {
-        let fixed = mapping.date_order()?;
+        for role in target.roles() {
+            mapping.date_order(role)?;
+            mapping.decimal_hours(role)?;
+        }
         // Each record's date column has its own order, worked out from the whole column.
         let how = |role: &str| {
             let column = mapping.role(role).and_then(|fields| fields.dt.as_ref().or(fields.date.as_ref()));
-            let order = fixed.unwrap_or_else(|| column.map_or(DateOrder::DMY, |c| detect_order(table.rows.iter().filter_map(|row| row.get(c)))));
+            let order = mapping.date_order(role).ok().flatten().unwrap_or_else(|| column.map_or(DateOrder::DMY, |c| detect_order(table.rows.iter().filter_map(|row| row.get(c)))));
             // Numbers written as text say for themselves whether they use a decimal comma.
             let numbers: Vec<String> = mapping
                 .role(role)
@@ -867,7 +938,7 @@ impl Items {
                 .collect();
             let written: Vec<&str> = numbers.iter().map(String::as_str).collect();
             let decimal_comma = mapping.decimal_comma || detect_column_format(&written, PREVIEW_SCAN) == DecimalSeparator::Comma;
-            Reading { order, decimal_comma }
+            Reading { order, decimal_comma, decimal_hours: mapping.decimal_hours(role).unwrap_or(false) }
         };
         let readings: Vec<(&str, Reading)> = target.roles().iter().map(|role| (*role, how(role))).collect();
         let mut out = Self::default();
@@ -1129,7 +1200,7 @@ mod tests {
         Table::read(file.path(), "csv", &Mapping::default(), 1000).unwrap()
     }
 
-    const HOW: Reading = Reading { order: DateOrder::DMY, decimal_comma: false };
+    const HOW: Reading = Reading { order: DateOrder::DMY, decimal_comma: false, decimal_hours: false };
 
     #[test]
     fn dates_times_and_offsets() {
@@ -1329,5 +1400,40 @@ mod tests {
         let t = table_of("name;lat;lng;dob\nAnn;49,3838;12,4470;2000-01-01\nBob;-33,9;151,2;2000-01-01\n");
         let read = Items::read(&t, t.rows.len(), &suggest(Target::Charts, &t.keys), Target::Charts).unwrap();
         assert_eq!((read.errors.len(), read.items.first().map(|(_, r)| r["lat"].as_f64())), (0, Some(Some(49.3838))), "{:?} {:?}", read.errors, t.rows);
+    }
+
+    #[test]
+    fn formats_chosen_for_a_column() {
+        // The same cells read three ways: as found, month first, and with decimal hours.
+        let csv = "name,lat,lng,date,time\nAnn,1,2,3/4/1999,17.45\nBob,1,2,5/6/2001,9.50\n";
+        let moments = |columns: Value| {
+            let mut t = table_of(csv);
+            let mapping = serde_json::from_value::<Mapping>(json!({ "columns": columns })).unwrap().resolved().unwrap();
+            t.time_strings(&mapping, Target::Charts);
+            let read = Items::read(&t, t.rows.len(), &mapping, Target::Charts).unwrap();
+            assert_eq!(read.errors.len(), 0, "{:?}", read.errors);
+            (read.items.iter().map(|(_, r)| r["jd"].as_f64().unwrap()).collect::<Vec<_>>(), t.rows[0]["time"].clone())
+        };
+        let at = |iso: &str| written_moment(&iso[..10], Some(&iso[11..]), DateOrder::DMY).unwrap().to_jd();
+        let base = json!({ "name": "ref", "lat": "lat", "lng": "lng" });
+        let with = |date: Value, time: Value| {
+            let mut columns = base.clone();
+            (columns["date"], columns["time"]) = (date, time);
+            moments(columns)
+        };
+        assert_eq!(with(json!("date"), json!("time")), (vec![at("1999-04-03 17:45"), at("2001-06-05 09:50")], json!("17:45")));
+        assert_eq!(with(json!({ "field": "date", "format": "mdy" }), json!("time")).0, vec![at("1999-03-04 17:45"), at("2001-05-06 09:50")]);
+        // 17.45 hours is 17:27; 9.5 hours is 9:30.
+        assert_eq!(with(json!("date"), json!({ "field": "time", "format": "decimal" })), (vec![at("1999-04-03 17:27"), at("2001-06-05 09:30")], json!("17:27:00")));
+        // The sheet says the times are bare numbers, so the client knows to ask.
+        let t = table_of(csv);
+        let formats = t.formats(&suggest(Target::Charts, &t.keys), Target::Charts);
+        assert_eq!((formats["record"]["time"]["numeric"].as_bool(), formats["record"]["date"]["settled"].as_bool()), (Some(true), Some(false)));
+        let wrong = |columns: Value| {
+            let t = table_of(csv);
+            serde_json::from_value::<Mapping>(json!({ "columns": columns })).unwrap().resolved().and_then(|m| Items::read(&t, 2, &m, Target::Charts)).is_err()
+        };
+        assert!(wrong(json!({ "date": { "field": "date", "format": "ydm" }, "lat": "lat", "lng": "lng" })));
+        assert!(wrong(json!({ "lat": { "field": "lat", "format": "dmy" } })) && wrong(json!({ "date": { "format": "dmy" } })));
     }
 }
