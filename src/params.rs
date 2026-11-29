@@ -116,6 +116,17 @@ pub struct Params {
     /// Bulk aspect searches: which charts are secondary-progressed to the date given by
     /// `dt` or `jd` (default now): `a`, `b` or `ab`.
     pub prog: Option<String>,
+    /// `/dasha`: the point the cycle is counted from (a body key, default `mo`), the system's
+    /// key, the days in a year, how many levels to return, and a moment (Julian Day or
+    /// date-time) whose periods in force are wanted.
+    pub seed: Option<String>,
+    pub system: Option<String>,
+    pub year_length: Option<f64>,
+    pub depth: Option<u8>,
+    pub at: Option<String>,
+    /// `/bulk/sheet/preview`: which bulk request the sheet is for: `charts`, `pairs`,
+    /// `one-to-many` or `many-to-many`.
+    pub target: Option<String>,
     /// `/tithis`: `1` to list the karanas (half tithis) instead of the tithis.
     #[serde(default, deserialize_with = "flag")]
     pub karanas: Option<bool>,
@@ -194,6 +205,18 @@ impl Params {
             (Some(_), _) => Err(ApiError::bad("invalid jd")),
             (None, Some(dt)) => self.local_to_jd(dt),
             (None, None) => Ok(JdUt(unix_millis_to_julian_day(Utc::now().timestamp_millis()))),
+        }
+    }
+
+    /// `at`, if given: a Julian Day, or a date-time with the same offset as `dt`.
+    pub fn at_jd(&self) -> Result<Option<JdUt>, ApiError> {
+        match self.at.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            None => Ok(None),
+            Some(text) => match text.parse::<f64>() {
+                Ok(jd) if jd.is_finite() => Ok(Some(JdUt(jd))),
+                Ok(_) => Err(ApiError::bad("invalid at")),
+                Err(_) => self.local_to_jd(text).map(Some),
+            },
         }
     }
 

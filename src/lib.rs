@@ -5,10 +5,12 @@
 
 pub mod bulk;
 pub mod config;
+mod dasha;
 pub mod error;
 pub mod handlers;
 mod nakshatra;
 pub mod params;
+pub mod sheet;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -68,6 +70,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/tithis", get(handlers::tithis))
         .route("/nakshatra", get(handlers::nakshatra))
         .route("/nakshatras", get(handlers::nakshatras))
+        .route("/dasha", get(handlers::dasha))
+        .route("/dasha/systems", get(handlers::dasha_systems))
         .route("/indian-day", get(handlers::indian_day))
         .route("/pheno", get(handlers::pheno))
         .route("/aspects", get(handlers::aspects))
@@ -75,6 +79,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/bulk/aspects/pairs", post(bulk::aspects_pairs))
         .route("/bulk/aspects/one-to-many", post(bulk::aspects_one_to_many))
         .route("/bulk/aspects/many-to-many", post(bulk::aspects_many_to_many))
+        .route("/bulk/sheet/preview", post(sheet::preview))
+        .route("/bulk/charts/sheet", post(sheet::charts))
+        .route("/bulk/aspects/pairs/sheet", post(sheet::aspects_pairs))
+        .route("/bulk/aspects/one-to-many/sheet", post(sheet::aspects_one_to_many))
+        .route("/bulk/aspects/many-to-many/sheet", post(sheet::aspects_many_to_many))
         .layer(DefaultBodyLimit::max(bulk::MAX_BODY_BYTES))
         .fallback(handlers::not_found)
         .with_state(state)

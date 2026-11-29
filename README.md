@@ -254,10 +254,12 @@ In `/progress` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/tithis` | The lunar days of the Indian calendar and when each begins | `num`, or a range; `karanas` |
 | `/nakshatra` | The lunar mansion of the Moon (the birth star) or of other bodies | `bodies`, `aya`, place for `as` |
 | `/nakshatras` | The nakshatras a body passes through, with the moment it enters each | `bodies`, `aya`, `num` or an end date |
+| `/dasha` | Planetary periods counted from a seed point's nakshatra | `seed`, `system`, `years`, `year_length`, `depth`, `at`, `aya`, place for `as` |
+| `/dasha/systems` | The dasha systems with their lords and years, and the seed points | none |
 | `/indian-day` | The sunrise-to-sunrise day and its time units | place, rise/set options |
 | `/pheno` | Phase, elongation, diameter and magnitude | `bodies` |
 | `/aspects` | Aspects between bodies at one moment | `bodies`, `aspects` or `orb`, `ps` |
-| `POST /bulk/...` | Charts and aspect searches over many records | see [Bulk endpoints](#bulk-endpoints) |
+| `POST /bulk/...` | Charts and aspect searches over many records, from JSON or a spreadsheet | see [Bulk endpoints](#bulk-endpoints) |
 
 `/progress` samples positions `pd` times a day over a span given in `days` or in `years`.
 `years` is shorthand for that many years of 365.24219 days, rounded up to a whole number
@@ -348,6 +350,45 @@ each entry counts towards `num`. A list holds 2,000 items at most, and a search 
 stops forty years after the date, so a slow planet may return fewer than asked for. The
 ascendant cannot be listed.
 
+
+### Dashas
+
+A dasha system shares a span of years among a cycle of lords. The nakshatra of a seed point
+picks the lord in force at the date and how much of its period has already passed, so the
+cycle begins before the date. Every period divides again among the whole cycle, beginning
+with its own lord, each lord taking its share of the years, down to five levels.
+
+`/dasha` takes:
+
+| Parameter | Meaning |
+|---|---|
+| `seed` | The point counted from, a body key: `mo` (default), `su`, `ma`, `me`, `ju`, `ve`, `sa`, `ra`, `ke`, or `as` with a place |
+| `system` | A key from `/dasha/systems`; `vimshottari` by default |
+| `years` | The span the cycle is scaled to, 0.5 to 120; the system's own span by default |
+| `year_length` | Days in a year, 365.242199 by default |
+| `depth` | Levels returned, 1 (default) to 3 |
+| `at` | A Julian Day or date-time: adds `active`, the period in force then on each of the five levels |
+| `aya` | The ayanamsha, True Citra by default |
+
+The response has:
+
+| Field | Meaning |
+|---|---|
+| `seed` | `key`, `lng` (sidereal), `nakshatra` in the system's `scheme` (27, or 28 with Abhijit as 22) and `fraction`, the share of the first lord's arc already behind it, 0 to 1 |
+| `system` | `key`, `name`, `base_years`, `years`, `scale` (`years` / `base_years`), `year_length`, `levels` and `lords`, the cycle in order as `key` and unscaled `years` |
+| `start_jd`, `end_jd` | The whole cycle, as Julian Days |
+| `balance_years` | What is left of the first period at the date |
+| `periods` | The first level, from the period in force: `key`, `start_jd`, `end_jd`, and `children` down to `depth` |
+
+Only `depth` levels are sent, since a full tree runs to tens of thousands of periods. A
+client divides any period itself: its children are the whole of `lords`, beginning with the
+period's own lord, and each lasts the period's length × that lord's `years` / `base_years`.
+
+The systems are Vimshottari and its Utpanna, Kshema and Adhana variants (counted from the
+5th, 4th and 8th nakshatra from the seed's), Ashtottari, Shodshottari, Shashtihayani,
+Dvadashottari, Panchottari, Shadabtika, Chaturashitisama, Dvisaptisama and Shadtrimshasama.
+Ashtottari and Shashtihayani count 28 nakshatras, each lord ruling a run of three or four.
+
 ### Transposed positions and transits
 
 `/transposed-positions` and `/transposed-transits` take where each body stood at a historic
@@ -423,9 +464,10 @@ to an application stays in the client.
 | `ref` | string | yes | The client's identifier, returned with every result. Not checked for uniqueness |
 | `lat`, `lng` | number | yes | Latitude (−90 to 90, north positive) and longitude (−180 to 180, east positive) in degrees |
 | `alt` | number | no | Altitude in metres. Default 0 |
-| `dt` | string | one of `dt`, `jd` | UTC date-time, `YYYY-MM-DDThh:mm:ss`, with or without a final `Z`. Years before 1000 are accepted in the proleptic Gregorian calendar with astronomical years, negative ones included: `0900-07-06T09:24:37`, `-0043-03-15` (44 BC) |
+| `dt` | string | one of `dt`, `jd` | Date-time, `YYYY-MM-DDThh:mm:ss`, with or without a final `Z`: UTC unless `tzo` is given. Years before 1000 are accepted in the proleptic Gregorian calendar with astronomical years, negative ones included: `0900-07-06T09:24:37`, `-0043-03-15` (44 BC) |
+| `tzo` | integer | no | Seconds `dt` is ahead of UTC: `3600` for +01:00, `-18000` for −05:00, `19800` for +05:30. Any whole number of seconds within a day, so local solar time can be given. Returned with the record. Ignored with `jd` |
 | `jd` | number | one of `dt`, `jd` | Julian Day (UT). Takes precedence over `dt` |
-| `tags` | any JSON | no | Returned with every result. If it is an object, its members can be used by the `tags` filter |
+| `tags` | any JSON | no | Returned with every result. If it is an object, its members can be used by the `tags` filter; a member may be a list |
 
 Records need not be sorted by date. Other fields are ignored.
 
@@ -476,7 +518,7 @@ One to many, for `/bulk/aspects/one-to-many` (`targets` is accepted for `target`
 | `bodies` | all | Bodies of the chart, or of chart A in an aspect search. Default: the default set (with the ascendant) for charts; Sun, Moon and planets for aspects |
 | `bodies2` | aspects | Bodies of chart B. Default: the same as `bodies` |
 | `aspects`, `orb` | aspects | As for `/aspects`: `angle:orb` pairs such as `aspects=150:2.0167`, or one `orb` for the major aspects. An aspect counts on either side of chart A |
-| `tags` | charts, one-to-many, many-to-many | Keep only records whose `tags` have all these members, as `key:value` pairs: `tags=sex:f,group:2`. Applied before anything is calculated. Not applied to `source` or to pairs |
+| `tags` | charts, one-to-many, many-to-many | Keep only records whose `tags` have all these members, as `key:value` pairs: `tags=sex:f,group:2`. A tag that is a list matches if any of its members does. Applied before anything is calculated. Not applied to `source` or to pairs |
 | `prog` | aspects | Compare secondary-progressed charts (a day for each year of age) as they stand on `dt`/`jd` (default now): `a`, `b` or `ab` |
 | `ps` | all | `geo` (default) or `topo` |
 | `aya` with `sid=1` | all | Sidereal longitudes, each chart with the ayanamsha of its own date |
@@ -620,6 +662,116 @@ other endpoints, only when:
 
 ```bash
 curl -X POST 'http://127.0.0.1:8087/bulk/aspects/one-to-many?bodies=ma&bodies2=su,mo,ve&aspects=150:2.0167&tags=sex:f' -H 'content-type: application/json' -d @records.json
+```
+
+### Spreadsheets as the source
+
+Each bulk endpoint has a twin that takes a spreadsheet in place of the JSON list, one record
+(or one pair) to a row. They take `multipart/form-data`, with the same query string as the
+JSON endpoints.
+
+| Endpoint | Rows |
+|---|---|
+| `POST /bulk/sheet/preview?target=…` | Reads the file and suggests a mapping; calculates nothing |
+| `POST /bulk/charts/sheet` | one record each |
+| `POST /bulk/aspects/pairs/sheet` | one pair each |
+| `POST /bulk/aspects/one-to-many/sheet` | one target each; the source is a row or the `source` part |
+| `POST /bulk/aspects/many-to-many/sheet` | one record each |
+
+| Form part | Meaning |
+|---|---|
+| `file` | The spreadsheet: `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv` or `.tsv`, up to 8 MB. Its name must carry the extension |
+| `mapping` | JSON saying which column feeds each field. Optional: without one, the columns are guessed from their names |
+| `source` | One-to-many only: the source record as JSON, when it is not a row of the sheet |
+
+It is meant to be used in two steps, and nothing is kept between them: the file is sent
+both times.
+
+1. **Preview.** `/bulk/sheet/preview` with `target` set to `charts`, `pairs`, `one-to-many`
+   or `many-to-many` answers with the sheet's `columns` (each with a `key` and sample
+   values), its first 20 `rows`, the `sheets` of a workbook, and a `mapping`: the one sent,
+   or one guessed from the column names (`suggested` is then `true`). `problems` lists what
+   keeps the mapping from fitting, and `items` and `errors` show the first rows as the
+   records the mapping makes of them.
+2. **Calculate.** The matching `…/sheet` endpoint, with the mapping corrected as needed.
+   The reply is that of the JSON endpoint, plus `sheet`: the file's name, the `rows` read,
+   how many were `used` and how many were `blank`, and the mapping applied. A row that
+   cannot be read is listed under `errors` with its `row` number as the spreadsheet shows
+   it; the rest are calculated. A mapping that does not fit the sheet is a 422 listing
+   every problem.
+
+A column is named by its key: the header in snake case, so "Birth Date" is `birth_date`.
+
+```json
+{
+  "sheet": "People",
+  "header_row": 1,
+  "decimal_comma": false,
+  "record": {
+    "ref": "name",
+    "date": "birth_date", "time": "birth_time", "offset": "tz",
+    "lat": "lat", "lng": "lng",
+    "tags": { "sex": "gender" }
+  }
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `sheet` | The worksheet, by name or by position from 0. The first by default |
+| `header_row` | The row with the column headers, counted from 1. The first by default |
+| `date_order` | How `03/04/1999` is read: `dmy` or `mdy`. Left out (or `auto`), the order is worked out from the column's own dates, day first if none of them settles it. A date that starts with the year is always read as such |
+| `decimal_comma` | `true` where numbers written as text use a comma: `49,3838` |
+| `record` | The fields of each row's record. For pairs, `a` and `b` instead, each with the same fields |
+| `source_row` | One-to-many: the sheet row holding the source. The first usable row by default |
+| `columns` | The same mapping the other way round, column to field, in place of `record`, `a` and `b`: see below |
+
+Since the fields are fixed and the columns are what varies, the mapping can also be given
+from the sheet's side, one entry per column that is used:
+
+```json
+{
+  "columns": {
+    "partner_a_name": "a.name",
+    "partner_a_dob": "a.dt",
+    "partner_a_pob": "a.latlng",
+    "partner_a_gender": "a.tags.gender",
+    "partner_b_name": "b.name",
+    "partner_b_dob": "b.dt",
+    "partner_b_pob": "b.latlng",
+    "partner_b_interests": "b.tags.interests[]"
+  }
+}
+```
+
+A field is one of those in the next table (`name` will do for `ref`), after `a.` or `b.` for
+a pair and bare otherwise. `tags.x` makes the column tag `x`; `tags.x[]` makes it a list, the
+cell parted on commas. Two columns may not feed the same field. A preview gives the mapping
+in this form too: each of its `columns` has a `target`.
+
+The fields of a record can be spread over the columns in more than one way:
+
+| Field | Column holds |
+|---|---|
+| `ref` | The record's name or id. Without one, a record is named after its row: `row-7` |
+| `dt` | Date and time together: `1999-12-23 17:45`, `1999-12-23T17:45:00Z`, `23/12/1999 5:45 pm`, or a spreadsheet's date-time cell. UTC unless it ends in an offset (`+02:00`) or an offset column is mapped. Incomplete values are filled out: `1876-9-5 17` is 17:00 on 5 September |
+| `date`, `time` | The date and the time of day in separate columns. Midnight without `time` |
+| `jd` | A Julian Day, in place of a date. Always UT: offsets do not apply to it |
+| `offset` | Hours the written time is ahead of UTC: `5.5`, `+05:30` |
+| `tzo` | The same in seconds, as a record's `tzo`: `19800` |
+| `lat`, `lng` | Latitude and longitude in separate columns |
+| `latlng` | Both in one column: `49.38, 12.45`, or parted by a semicolon, a slash or a space. With `decimal_comma`, not by a comma |
+| `alt` | Altitude in metres |
+| `tags` | An object of tag name to column: `{ "gender": "gender", "height": "height_range" }` puts those two columns at `tags.gender` and `tags.height`. A column whose cells hold several values is given as `{ "column": "interests", "split": "," }`, and its tag is then a list |
+
+A record needs a moment (`dt`, `date` or `jd`) and a place (`lat` and `lng`, or `latlng`).
+Times are UTC unless the cell or an offset column says otherwise. A row with nothing in
+those columns is passed over and counted as `blank`. Place names are not looked up:
+coordinates are needed.
+
+```bash
+curl -F file=@people.xlsx 'http://127.0.0.1:8087/bulk/sheet/preview?target=charts'
+curl -F file=@people.xlsx -F 'mapping={"record":{"ref":"name","dt":"born","lat":"lat","lng":"lng"}}' 'http://127.0.0.1:8087/bulk/charts/sheet?bodies=su,mo'
 ```
 
 ## Examples

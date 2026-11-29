@@ -159,7 +159,7 @@ pub async fn index(State(app): App) -> Json<Value> {
         "station_table": app.stations.is_some(),
         "endpoints": [
             "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/progress", "/ascendant", "/ascendant-progress", "/angles", "/houses",
-            "/ayanamsha", "/rise-set", "/rise-sets", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/indian-day", "/pheno", "/aspects"
+            "/ayanamsha", "/rise-set", "/rise-sets", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/pheno", "/aspects"
         ],
     }))
 }
@@ -977,6 +977,86 @@ pub async fn nakshatra(State(app): App, Q(q): Q) -> Reply {
         "date": moment(jd.value()), "geo": place.map(geo_json), "ps": "geocentric",
         "ayanamsha": { "key": aya.key(), "name": aya.name(), "value": app.eph.ayanamsha(jd, aya)? },
         "span": crate::nakshatra::SPAN, "bodies": items,
+    })))
+}
+
+/// `/dasha`: the planetary periods counted from a seed point's nakshatra. `seed` is a body key
+/// (the Moon unless given; the ascendant needs a place), `system` one of those `/dasha/systems`
+/// lists (Vimshottari unless given). `years` rescales the cycle from the system's own span,
+/// `year_length` sets the days in a year, and `depth` (1 to 3) is how many levels come back:
+/// the system's lords and years are in the response, so a client can divide further itself.
+/// `at` adds the period in force on each level at that moment. Geocentric and sidereal: the
+/// ayanamsha is the first one in `aya`, True Citra if none is given.
+pub async fn dasha(State(app): App, Q(q): Q) -> Reply {
+    use crate::dasha::{Cycle, LEVELS, MAX_DEPTH, SEEDS, System, YEAR_LENGTH, YEARS_RANGE};
+    let jd = q.jd()?;
+    let place = q.geo()?;
+    let seed_key = q.seed.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("mo");
+    let body = *astro_calc_core::parse_body_list(seed_key).map_err(|e| ApiError::bad(e.to_string()))?.first().ok_or_else(|| ApiError::bad("no seed"))?;
+    if body == Body::Ascendant && place.is_none() {
+        return Err(ApiError::bad("the ascendant needs a location: loc=lat,lng or lat and lng"));
+    }
+    let system_key = q.system.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("vimshottari");
+    let system = System::find(system_key).ok_or_else(|| ApiError::bad(format!("unknown dasha system: {system_key}")))?;
+    let years = q.years.unwrap_or_else(|| system.base_years());
+    if !(YEARS_RANGE.0..=YEARS_RANGE.1).contains(&years) {
+        return Err(ApiError::bad(format!("years must be from {} to {}", YEARS_RANGE.0, YEARS_RANGE.1)));
+    }
+    let year_length = q.year_length.unwrap_or(YEAR_LENGTH);
+    if !(300.0..=400.0).contains(&year_length) {
+        return Err(ApiError::bad("year_length must be from 300 to 400 days"));
+    }
+    let depth = q.depth.unwrap_or(1);
+    if !(1..=MAX_DEPTH).contains(&depth) {
+        return Err(ApiError::bad(format!("depth must be from 1 to {MAX_DEPTH}")));
+    }
+    let at = q.at_jd()?;
+    let aya = q.ayanamshas()?.first().copied().unwrap_or(Ayanamsha::TrueCitra);
+    let lng = app
+        .eph
+        .calc_longitudes(&[body], jd, place.unwrap_or_default(), Perspective::Geocentric, Some(aya))?
+        .first()
+        .map(|l| l.lng)
+        .ok_or_else(|| ApiError::bad(format!("no longitude for {seed_key}")))?;
+    let seed = system.seed(lng);
+    let cycle = Cycle::new(system, seed, jd.value(), years, year_length);
+    let periods = cycle.periods();
+    let key = body.to_string();
+    let mut definition = system.json();
+    definition["years"] = json!(years);
+    definition["scale"] = json!(years / system.base_years());
+    definition["year_length"] = json!(year_length);
+    let mut response = json!({
+        "date": moment(jd.value()), "geo": place.map(geo_json), "ps": "geocentric",
+        "ayanamsha": { "key": aya.key(), "name": aya.name(), "value": app.eph.ayanamsha(jd, aya)? },
+        "seed": {
+            "key": key, "name": SEEDS.iter().find(|s| s.0 == key).map(|s| s.1),
+            "lng": lng, "nakshatra": seed.nakshatra, "scheme": system.scheme(), "fraction": seed.fraction,
+        },
+        "system": definition,
+        "balance_years": (periods[0].end - jd.value()) / year_length,
+        "start_jd": cycle.start(), "end_jd": cycle.end(),
+        "periods": periods.iter().map(|p| cycle.period_json(*p, depth)).collect::<Vec<_>>(),
+    });
+    if let Some(at) = at {
+        response["at"] = moment(at.value());
+        response["active"] = cycle
+            .active(at.value())
+            .iter()
+            .zip(1..=LEVELS)
+            .map(|(p, level)| json!({ "level": level, "key": cycle.key(*p), "start_jd": p.start, "end_jd": p.end }))
+            .collect();
+    }
+    Ok(Json(response))
+}
+
+/// `/dasha/systems`: the dasha systems, each with its lords and years in order, and the
+/// points a cycle may be counted from.
+pub async fn dasha_systems() -> Reply {
+    use crate::dasha::{SEEDS, SYSTEMS, System};
+    Ok(Json(json!({
+        "systems": SYSTEMS.iter().map(System::json).collect::<Vec<_>>(),
+        "seeds": SEEDS.iter().map(|(key, name)| json!({ "key": key, "name": name })).collect::<Vec<_>>(),
     })))
 }
 

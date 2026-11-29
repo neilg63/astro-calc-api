@@ -899,3 +899,194 @@ async fn bulk_aspect_searches_return_only_matches() {
     let (status, _) = post(&s, "/bulk/aspects/many-to-many?bodies=ma", Value::Array(bulk_records(5_001))).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn dasha_periods() {
+    let Some(s) = state() else { return };
+    // The systems and seeds a menu needs, without a calculation.
+    let reference = ok(&s, "/dasha/systems").await;
+    let systems = reference["systems"].as_array().unwrap();
+    assert_eq!((systems.len(), reference["seeds"].as_array().unwrap().len()), (13, 10));
+    assert_eq!((systems[0]["key"].as_str(), systems[0]["base_years"].as_f64(), systems[0]["lords"][0]["key"].as_str()), (Some("vimshottari"), Some(120.0), Some("ke")));
+
+    // Vimshottari from the Moon by default: the lord in force is the Moon's nakshatra's.
+    let v = ok(&s, &format!("/dasha?jd={JD}")).await;
+    let nak = ok(&s, &format!("/nakshatra?jd={JD}")).await;
+    assert_eq!((v["seed"]["key"].as_str(), v["system"]["key"].as_str(), v["system"]["years"].as_f64()), (Some("mo"), Some("vimshottari"), Some(120.0)));
+    assert_eq!(v["periods"][0]["key"], nak["bodies"][0]["lord"]);
+    assert!((v["seed"]["fraction"].as_f64().unwrap() - nak["bodies"][0]["fraction"].as_f64().unwrap()).abs() < 1e-9);
+    let periods = v["periods"].as_array().unwrap();
+    assert_eq!(periods.len(), 9);
+    assert!(periods[0].get("children").is_none());
+    let (start, end) = (v["start_jd"].as_f64().unwrap(), v["end_jd"].as_f64().unwrap());
+    assert!(start <= JD && JD < periods[0]["end_jd"].as_f64().unwrap());
+    assert!((end - start - 120.0 * 365.242_199).abs() < 1e-6);
+    assert_eq!((periods[0]["start_jd"].as_f64(), periods[8]["end_jd"].as_f64()), (Some(start), Some(end)));
+    let balance = v["balance_years"].as_f64().unwrap();
+    assert!((balance * 365.242_199 - (periods[0]["end_jd"].as_f64().unwrap() - JD)).abs() < 1e-6);
+
+    // Three levels, each dividing its parent among all nine from the parent's own lord.
+    let deep = ok(&s, &format!("/dasha?jd={JD}&depth=3")).await;
+    let second = &deep["periods"][1];
+    let children = second["children"].as_array().unwrap();
+    assert_eq!((children.len(), children[0]["children"].as_array().unwrap().len()), (9, 9));
+    assert_eq!((&children[0]["key"], &children[0]["start_jd"], &children[8]["end_jd"]), (&second["key"], &second["start_jd"], &second["end_jd"]));
+    assert!(children[0]["children"][0].get("children").is_none());
+
+    // The periods in force at a moment, one per level.
+    let active = ok(&s, &format!("/dasha?jd={JD}&at={}", JD + 3000.0)).await;
+    let chain = active["active"].as_array().unwrap();
+    assert_eq!(chain.len(), 5);
+    assert!(chain.iter().all(|p| p["start_jd"].as_f64().unwrap() <= JD + 3000.0 && JD + 3000.0 < p["end_jd"].as_f64().unwrap()));
+
+    // A shorter span scales every period; another system has its own lords and span.
+    let half = ok(&s, &format!("/dasha?jd={JD}&years=60")).await;
+    assert!(((JD - half["start_jd"].as_f64().unwrap()) * 2.0 - (JD - start)).abs() < 1e-6);
+    assert_eq!(half["system"]["scale"].as_f64(), Some(0.5));
+    let ashtottari = ok(&s, &format!("/dasha?jd={JD}&system=ashtottari&seed=su")).await;
+    assert_eq!((ashtottari["periods"].as_array().unwrap().len(), ashtottari["system"]["years"].as_f64(), ashtottari["seed"]["scheme"].as_u64()), (8, Some(108.0), Some(28)));
+    ok(&s, &format!("/dasha?jd={JD}&seed=as&loc=51.5,-0.1")).await;
+
+    for bad in ["seed=as", "system=nope", "years=0.4", "years=121", "depth=4", "depth=0", "year_length=10", "seed=xx", "at=never"] {
+        assert_eq!(get(&s, &format!("/dasha?jd={JD}&{bad}")).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+/// Posts a form: a file part, and any further parts as name and JSON text.
+async fn post_form(state: &Arc<AppState>, path: &str, file: (&str, &str), parts: &[(&str, Value)]) -> (StatusCode, Value) {
+    const BOUNDARY: &str = "----astro-calc-test";
+    let mut body = format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n{}\r\n", file.0, file.1);
+    for (name, value) in parts {
+        body += &format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+    }
+    body += &format!("--{BOUNDARY}--\r\n");
+    let request = Request::post(path).header("content-type", format!("multipart/form-data; boundary={BOUNDARY}")).body(HttpBody::from(body)).unwrap();
+    let response = router(state.clone()).oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn bulk_record_offset() {
+    let Some(s) = state() else { return };
+    // 17:30 at +05:30 is noon UTC, as is a record that says so outright.
+    let records = serde_json::json!([
+        { "ref": "local", "lat": 19.0, "lng": 72.8, "dt": "2000-01-01T17:30:00", "tzo": 19800 },
+        { "ref": "utc", "lat": 19.0, "lng": 72.8, "dt": "2000-01-01T12:00:00Z" },
+        { "ref": "far", "lat": 19.0, "lng": 72.8, "dt": "2000-01-01T12:00:00", "tzo": 90000 },
+    ]);
+    let (status, v) = post(&s, "/bulk/charts?bodies=su", records).await;
+    assert_eq!((status, v["count"].as_u64(), v["errors"].as_array().unwrap().len()), (StatusCode::OK, Some(2), 1));
+    let jd = |i: usize| v["charts"][i]["date"]["jd"].as_f64().unwrap();
+    assert!((jd(0) - 2_451_545.0).abs() < 1e-9 && (jd(1) - 2_451_545.0).abs() < 1e-9);
+    assert_eq!((v["charts"][0]["tzo"].as_i64(), v["charts"][1].get("tzo")), (Some(19800), None));
+}
+
+#[tokio::test]
+async fn bulk_from_spreadsheets() {
+    let Some(s) = state() else { return };
+    let people = "Name,Birth Date,Birth Time,TZ,Lat,Lng,Gender\n\
+                  Ann,2000-01-01,13:00,+01:00,49.3838,12.447,f\n\
+                  Bob,01/01/2000,12:00,,-33.9,151.2,m\n\
+                  ,,,,,,\n\
+                  Cy,2000-01-01,12:00,,north,3,\n\
+                  Dee,1990-06-15,06:30,2,51.5,-0.1,f\n";
+
+    // Step one: the columns, the first rows, a guessed mapping and what it makes of the rows.
+    let (status, preview) = post_form(&s, "/bulk/sheet/preview?target=charts", ("people.csv", people), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let keys: Vec<&str> = preview["columns"].as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, ["name", "birth_date", "birth_time", "tz", "lat", "lng", "gender"]);
+    assert_eq!((preview["rows"].as_array().unwrap().len(), preview["rows"][0]["row"].as_u64(), preview["rows"][0]["values"]["name"].as_str()), (5, Some(2), Some("Ann")));
+    assert_eq!((preview["suggested"].as_bool(), preview["problems"].as_array().unwrap().len()), (Some(true), 0));
+    assert_eq!((preview["mapping"]["record"]["date"].as_str(), preview["mapping"]["record"]["time"].as_str(), preview["mapping"]["record"]["offset"].as_str()), (Some("birth_date"), Some("birth_time"), Some("tz")));
+    assert_eq!((preview["items"].as_array().unwrap().len(), preview["errors"].as_array().unwrap().len(), preview["blank"].as_u64()), (3, 1, Some(1)));
+    assert_eq!(preview["target"]["endpoint"].as_str(), Some("/bulk/charts/sheet"));
+
+    // Step two: the same file with the mapping settled, here with a tag added.
+    let mut mapping = preview["mapping"].clone();
+    mapping["record"]["tags"] = serde_json::json!({ "sex": "Gender" });
+    let (status, charts) = post_form(&s, "/bulk/charts/sheet?bodies=su,mo", ("people.csv", people), &[("mapping", mapping.clone())]).await;
+    assert_eq!(status, StatusCode::OK, "{charts}");
+    assert_eq!((charts["count"].as_u64(), charts["errors"].as_array().unwrap().len()), (Some(3), 1));
+    assert_eq!((charts["errors"][0]["row"].as_u64(), charts["sheet"]["used"].as_u64(), charts["sheet"]["blank"].as_u64()), (Some(5), Some(3), Some(1)));
+    let ann = &charts["charts"][0];
+    assert_eq!((ann["ref"].as_str(), ann["tags"]["sex"].as_str(), ann["tzo"].as_i64(), ann["bodies"].as_array().unwrap().len()), (Some("Ann"), Some("f"), Some(3600), 2));
+    assert!((ann["date"]["jd"].as_f64().unwrap() - 2_451_545.0).abs() < 1e-9);
+    // The same answer as the JSON endpoint gives for the same record.
+    let (_, direct) = post(&s, "/bulk/charts?bodies=su,mo", serde_json::json!([{ "ref": "Ann", "lat": 49.3838, "lng": 12.447, "jd": 2_451_545.0 }])).await;
+    assert_eq!(ann["bodies"], direct["charts"][0]["bodies"]);
+    // The tag filter applies to tags that came from columns.
+    let (_, women) = post_form(&s, "/bulk/charts/sheet?bodies=su&tags=sex:f", ("people.csv", people), &[("mapping", mapping.clone())]).await;
+    assert_eq!(women["count"].as_u64(), Some(2));
+    // Without a mapping the guess is used.
+    let (status, guessed) = post_form(&s, "/bulk/charts/sheet?bodies=su", ("people.csv", people), &[]).await;
+    assert_eq!((status, guessed["count"].as_u64()), (StatusCode::OK, Some(3)));
+
+    // Every row against every other, and the first row against the rest.
+    let (status, all) = post_form(&s, "/bulk/aspects/many-to-many/sheet?orb=10", ("people.csv", people), &[("mapping", mapping.clone())]).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert!(all["count"].as_u64().unwrap() <= 3);
+    let (status, one) = post_form(&s, "/bulk/aspects/one-to-many/sheet?orb=10", ("people.csv", people), &[("mapping", mapping.clone())]).await;
+    assert_eq!((status, one["source"]["ref"].as_str(), one["sheet"]["source_row"].as_u64()), (StatusCode::OK, Some("Ann"), Some(2)));
+    assert!(one["matches"].as_array().unwrap().iter().all(|m| m["ref"] != "Ann"));
+    let mut from_dee = mapping.clone();
+    from_dee["source_row"] = serde_json::json!(6);
+    let (_, one) = post_form(&s, "/bulk/aspects/one-to-many/sheet?orb=10", ("people.csv", people), &[("mapping", from_dee)]).await;
+    assert_eq!(one["source"]["ref"].as_str(), Some("Dee"));
+    let source = serde_json::json!({ "ref": "Zed", "lat": 1.0, "lng": 2.0, "dt": "1980-03-03T03:03:03" });
+    let (_, one) = post_form(&s, "/bulk/aspects/one-to-many/sheet?orb=10", ("people.csv", people), &[("mapping", mapping.clone()), ("source", source)]).await;
+    assert_eq!((one["source"]["ref"].as_str(), one["sheet"].get("source_row")), (Some("Zed"), None));
+
+    // Pairs: two records to a row, the place in one column, found by the column names.
+    let pairs = "person_a_name,person_a_dob,person_a_pob,person_b_name,person_b_dob,person_b_pob\n\
+                 Ann,2000-01-01 12:00,\"49.38, 12.45\",Bob,2000-01-01T11:00:00Z,-33.9;151.2\n";
+    let (status, preview) = post_form(&s, "/bulk/sheet/preview?target=pairs", ("pairs.csv", pairs), &[]).await;
+    assert_eq!((status, preview["mapping"]["a"]["latlng"].as_str(), preview["mapping"]["b"]["dt"].as_str()), (StatusCode::OK, Some("person_a_pob"), Some("person_b_dob")));
+    let (status, found) = post_form(&s, "/bulk/aspects/pairs/sheet?orb=10", ("pairs.csv", pairs), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!((found["sheet"]["used"].as_u64(), found["errors"].as_array().unwrap().len()), (Some(1), 0));
+
+    // A mapping that does not fit lists every problem; other failures say what is wrong.
+    let wrong = serde_json::json!({ "record": { "dt": "born", "lat": "lat" } });
+    let (status, v) = post_form(&s, "/bulk/charts/sheet", ("people.csv", people), &[("mapping", wrong.clone())]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v["error"].as_str().unwrap().contains("no column \"born\"") && v["error"].as_str().unwrap().contains("no column gives the place"), "{v}");
+    let (status, v) = post_form(&s, "/bulk/sheet/preview", ("people.csv", people), &[("mapping", wrong)]).await;
+    assert_eq!((status, v["problems"].as_array().unwrap().len(), v["suggested"].as_bool()), (StatusCode::OK, 2, Some(false)));
+    for (path, file, parts, expected) in [
+        ("/bulk/charts/sheet", ("people.txt", people), vec![], StatusCode::BAD_REQUEST),
+        ("/bulk/charts/sheet", ("people.xlsx", people), vec![], StatusCode::UNPROCESSABLE_ENTITY),
+        ("/bulk/charts/sheet", ("people.csv", ""), vec![], StatusCode::BAD_REQUEST),
+        ("/bulk/charts/sheet", ("people.csv", people), vec![("mapping", serde_json::json!({ "record": { "birthday": "x" } }))], StatusCode::BAD_REQUEST),
+        ("/bulk/sheet/preview?target=nonsense", ("people.csv", people), vec![], StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(post_form(&s, path, file, &parts).await.0, expected, "{path} {}", file.0);
+    }
+}
+
+#[tokio::test]
+async fn bulk_sheet_tags() {
+    let Some(s) = state() else { return };
+    // Tags from several columns, one of them a comma-separated list.
+    let people = "name,dob,lat,lng,gender,height_range,interests\n\
+                  Ann,2000-01-01 12:00,49.4,12.4,f,160-170,\"chess, rowing\"\n\
+                  Bob,1990-06-15 06:30,51.5,-0.1,m,180-190,rowing\n";
+    let mapping = serde_json::json!({ "record": {
+        "ref": "name", "dt": "dob", "lat": "lat", "lng": "lng",
+        "tags": { "gender": "gender", "height": "height_range", "interests": { "column": "interests", "split": "," } },
+    } });
+    let (status, all) = post_form(&s, "/bulk/charts/sheet?bodies=su", ("people.csv", people), &[("mapping", mapping.clone())]).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all["charts"][0]["tags"], serde_json::json!({ "gender": "f", "height": "160-170", "interests": ["chess", "rowing"] }));
+    assert_eq!(all["charts"][1]["tags"]["interests"], serde_json::json!(["rowing"]));
+    // The filter matches any member of a list, and several tags together.
+    for (filter, count) in [("interests:rowing", 2), ("interests:chess", 1), ("interests:chess,gender:m", 0), ("height:180-190", 1)] {
+        let (_, found) = post_form(&s, &format!("/bulk/charts/sheet?bodies=su&tags={filter}"), ("people.csv", people), &[("mapping", mapping.clone())]).await;
+        assert_eq!(found["count"].as_u64(), Some(count), "{filter}");
+    }
+    // The same holds for records sent as JSON.
+    let records = serde_json::json!([{ "ref": "x", "lat": 1.0, "lng": 2.0, "jd": 2_451_545.0, "tags": { "interests": ["chess", "rowing"] } }]);
+    assert_eq!(post(&s, "/bulk/charts?bodies=su&tags=interests:chess", records).await.1["count"].as_u64(), Some(1));
+}

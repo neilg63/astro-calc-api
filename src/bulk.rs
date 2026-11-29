@@ -41,8 +41,11 @@ pub struct Record {
     pub lng: f64,
     #[serde(default)]
     pub alt: f64,
-    /// UTC date-time, `YYYY-MM-DDThh:mm:ss` with an optional `Z`.
+    /// Date-time, `YYYY-MM-DDThh:mm:ss` with an optional `Z`: UTC unless `tzo` is given.
     pub dt: Option<String>,
+    /// Seconds `dt` is ahead of UTC: 3600 for +01:00, -18000 for -05:00, 19800 for +05:30.
+    /// Any whole number of seconds within a day, so that local solar time can be given.
+    pub tzo: Option<i64>,
     /// Julian Day (UT); takes precedence over `dt`.
     pub jd: Option<f64>,
     /// Anything the client wants back; also used by the `tags` filter.
@@ -57,7 +60,7 @@ pub struct Pair {
 }
 
 /// The items of a list sent either bare or as `{ "items": [...] }`.
-fn list_items(body: Value) -> Result<Vec<Value>, ApiError> {
+pub(crate) fn list_items(body: Value) -> Result<Vec<Value>, ApiError> {
     match body {
         Value::Array(items) => Ok(items),
         Value::Object(mut map) => match map.remove("items") {
@@ -70,7 +73,7 @@ fn list_items(body: Value) -> Result<Vec<Value>, ApiError> {
 
 /// Reads each item on its own, so that one malformed item is reported under `errors` (with
 /// its position in the list, and its `ref` if it has one) without failing the others.
-fn parse_items<T: serde::de::DeserializeOwned>(items: Vec<Value>, errors: &mut Vec<Value>) -> Vec<T> {
+pub(crate) fn parse_items<T: serde::de::DeserializeOwned>(items: Vec<Value>, errors: &mut Vec<Value>) -> Vec<T> {
     let mut out = Vec::with_capacity(items.len());
     for (index, item) in items.into_iter().enumerate() {
         let reference = item.get("ref").cloned().unwrap_or(Value::Null);
@@ -87,7 +90,14 @@ impl Record {
         let jd = match (self.jd, &self.dt) {
             (Some(jd), _) if jd.is_finite() => JdUt(jd),
             (Some(_), _) => return Err("invalid jd".into()),
-            (None, Some(dt)) => JdUt::from_iso(dt.trim().trim_end_matches(['Z', 'z'])).map_err(|_| format!("invalid date-time: {dt}"))?,
+            (None, Some(dt)) => {
+                let written = JdUt::from_iso(dt.trim().trim_end_matches(['Z', 'z'])).map_err(|_| format!("invalid date-time: {dt}"))?;
+                match self.tzo {
+                    Some(tzo) if tzo.abs() > 86_400 => return Err(format!("invalid tzo: {tzo} (seconds, within a day)")),
+                    Some(tzo) => written.add_days(-(tzo as f64) / 86_400.0),
+                    None => written,
+                }
+            }
             (None, None) => return Err("a date is required: dt or jd".into()),
         };
         let geo = GeoPos::new(self.lat, self.lng, self.alt).map_err(|e| format!("invalid location: {e}"))?;
@@ -95,17 +105,32 @@ impl Record {
     }
 
     fn label(&self) -> Value {
-        if self.tags.is_null() { json!({ "ref": self.reference }) } else { json!({ "ref": self.reference, "tags": self.tags }) }
+        let mut label = json!({ "ref": self.reference });
+        if let Some(tzo) = self.tzo {
+            label["tzo"] = json!(tzo);
+        }
+        if !self.tags.is_null() {
+            label["tags"] = self.tags.clone();
+        }
+        label
     }
 
-    /// Whether every `key:value` of the filter is among the record's tags.
+    /// Whether every `key:value` of the filter is among the record's tags. A tag that is a
+    /// list matches if any of its members does.
     fn has_tags(&self, filter: &[(String, String)]) -> bool {
-        filter.iter().all(|(key, wanted)| match self.tags.get(key) {
-            Some(Value::String(s)) => s == wanted,
-            Some(Value::Null) | None => false,
-            // Numbers and booleans are compared by their JSON text.
-            Some(other) => &other.to_string() == wanted,
-        })
+        fn is(value: &Value, wanted: &str) -> bool {
+            match value {
+                Value::String(s) => s == wanted,
+                Value::Null => false,
+                Value::Array(members) => members.iter().any(|member| is(member, wanted)),
+                // Numbers and booleans are compared by their JSON text.
+                other => {
+                    let text = other.to_string();
+                    text == wanted
+                }
+            }
+        }
+        filter.iter().all(|(key, wanted)| self.tags.get(key).is_some_and(|value| is(value, wanted)))
     }
 }
 
@@ -117,7 +142,7 @@ fn body(body: Body_) -> Result<Value, ApiError> {
     body.map(|Json(v)| v).map_err(|e| ApiError::bad(format!("invalid JSON body: {}", e.body_text())))
 }
 
-fn check_size(n: usize, max: usize) -> Result<(), ApiError> {
+pub(crate) fn check_size(n: usize, max: usize) -> Result<(), ApiError> {
     if n > max { Err(ApiError { status: StatusCode::PAYLOAD_TOO_LARGE, message: format!("too many records: {n} (limit {max})") }) } else { Ok(()) }
 }
 
@@ -139,7 +164,7 @@ fn calc_errors(records: &[Record], failed: Vec<KeyedError<usize>>, errors: &mut 
 }
 
 /// Runs CPU-bound work off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(work).await.map_err(|e| ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: e.to_string() })
 }
 
@@ -205,8 +230,13 @@ fn done(mut reply: Value, count_key: &str, list: Vec<Value>, errors: Vec<Value>)
 
 /// `POST /bulk/charts`: positions of `bodies` for every record.
 pub async fn charts(State(app): App, Q(q): Q, records: Body_) -> Reply {
-    let mut errors = Vec::new();
-    let records: Vec<Record> = parse_items(list_items(body(records)?)?, &mut errors);
+    charts_of(app, q, list_items(body(records)?)?, Vec::new()).await
+}
+
+/// The charts of a list of records, however it arrived; `errors` holds what was already
+/// wrong with the source.
+pub(crate) async fn charts_of(app: Arc<AppState>, q: Params, items: Vec<Value>, mut errors: Vec<Value>) -> Reply {
+    let records: Vec<Record> = parse_items(items, &mut errors);
     check_size(records.len(), MAX_RECORDS)?;
     let ps = perspective(&q)?;
     let opts = ChartOptions { bodies: q.bodies(&Body::DEFAULT_BODIES)?, perspective: ps, ayanamsha: sidereal(&q)? };
@@ -235,8 +265,11 @@ pub async fn charts(State(app): App, Q(q): Q, records: Body_) -> Reply {
 
 /// `POST /bulk/aspects/pairs`: aspects within each given pair of records.
 pub async fn aspects_pairs(State(app): App, Q(q): Q, pairs: Body_) -> Reply {
-    let mut errors = Vec::new();
-    let pairs: Vec<Pair> = parse_items(list_items(body(pairs)?)?, &mut errors);
+    pairs_of(app, q, list_items(body(pairs)?)?, Vec::new()).await
+}
+
+pub(crate) async fn pairs_of(app: Arc<AppState>, q: Params, items: Vec<Value>, mut errors: Vec<Value>) -> Reply {
+    let pairs: Vec<Pair> = parse_items(items, &mut errors);
     check_size(pairs.len() * 2, MAX_RECORDS)?;
     let criteria = criteria(&q)?;
     blocking(move || {
@@ -286,7 +319,10 @@ pub async fn aspects_one_to_many(State(app): App, Q(q): Q, request: Body_) -> Re
         (Value::Array(items), _) | (_, Value::Array(items)) => items,
         _ => return Err(ApiError::bad("a list of records is required under \"target\"")),
     };
-    let mut errors = Vec::new();
+    one_to_many_of(app, q, source, targets, Vec::new()).await
+}
+
+pub(crate) async fn one_to_many_of(app: Arc<AppState>, q: Params, source: Record, targets: Vec<Value>, mut errors: Vec<Value>) -> Reply {
     let target: Vec<Record> = parse_items(targets, &mut errors);
     check_size(target.len(), MAX_RECORDS)?;
     let criteria = criteria(&q)?;
@@ -314,8 +350,11 @@ pub async fn aspects_one_to_many(State(app): App, Q(q): Q, request: Body_) -> Re
 
 /// `POST /bulk/aspects/many-to-many`: aspects between every two records of one list.
 pub async fn aspects_many_to_many(State(app): App, Q(q): Q, records: Body_) -> Reply {
-    let mut errors = Vec::new();
-    let records: Vec<Record> = parse_items(list_items(body(records)?)?, &mut errors);
+    many_to_many_of(app, q, list_items(body(records)?)?, Vec::new()).await
+}
+
+pub(crate) async fn many_to_many_of(app: Arc<AppState>, q: Params, items: Vec<Value>, mut errors: Vec<Value>) -> Reply {
+    let records: Vec<Record> = parse_items(items, &mut errors);
     let criteria = criteria(&q)?;
     let filter = q.tag_filter()?;
     blocking(move || {
