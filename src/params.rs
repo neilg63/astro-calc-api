@@ -56,7 +56,7 @@ pub struct Params {
     /// or `all` for the three together.
     pub cs: Option<String>,
     /// Perspective: `geo`, `topo`, `local`, `helio`, `seleno`, `hermeo`, `cythero`, `areo`,
-    /// `jovi`, `crono` or `bary`, or the full names. The position endpoints and `/progress`
+    /// `jovi`, `crono` or `bary`, or the full names. The position endpoints and `/timeline`
     /// also take several at once: `tg` (or `both`), `hg` and `htg`, where `h`, `t` and `g`
     /// are heliocentric, topocentric and geocentric.
     pub ps: Option<String>,
@@ -70,7 +70,7 @@ pub struct Params {
     pub years: Option<f64>,
     /// Days before the date, for day-by-day series (`/rise-sets`).
     pub pdays: Option<f64>,
-    /// Samples per day (or per year with `years`) for progress series.
+    /// Samples per day (or per year with `years`) for timeline series.
     pub pd: Option<f64>,
     /// House system letters, comma-separated, or `all`.
     pub hsys: Option<String>,
@@ -327,7 +327,7 @@ impl Params {
     pub fn perspective(&self) -> Result<Perspective, ApiError> {
         match self.ps.as_deref() {
             Some(key) if self.combined_views().is_some() => {
-                Err(ApiError::bad(format!("ps={key} is only available for the position endpoints and /progress")))
+                Err(ApiError::bad(format!("ps={key} is only available for the position endpoints and /timeline")))
             }
             Some(key) => parse_perspective(key).ok_or_else(|| {
                 let keys: Vec<&str> = Perspective::ALL.iter().map(|p| perspective_key(*p)).collect();

@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "astro-calc-core"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "aspect360",
  "chrono",
@@ -593,9 +593,9 @@ dependencies = [
 
 [[package]]
 name = "julian_day_converter"
-version = "0.4.6"
+version = "0.4.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a5271da3d61d951c0834848e891f7a50210a47b154600198ffaab22e5d947a"
+checksum = "bdac8f5615378e3f728d19b34e241d4337e01fb5a60573dcd4382dc60889d686"
 dependencies = [
  "chrono",
 ]
@@ -740,9 +740,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "proc-macro2"

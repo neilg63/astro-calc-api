@@ -76,7 +76,7 @@ rise and set times and the Indian day.
 | `sid` | `1` or `true` subtracts the first ayanamsha from ecliptic longitudes. |
 | `hsys` | House system letters, comma-separated (`P,K,W`), or `all`. Default `W`. `G` gives the 36 Gauquelin sectors. |
 | `num`, `before` | How many items to return, and how many preceding the date. |
-| `pd` | Samples per day in `/progress`. Default 1. |
+| `pd` | Samples per day in `/timeline`. Default 1. |
 | `aspects` | Aspect definitions as `angle:orb` pairs: `0:8,60:6,90:8`. |
 | `orb` | One orb for the default aspects (conjunction, sextile, square, trine, opposition). |
 
@@ -177,16 +177,18 @@ In responses the two angles of a position are named after the coordinate system:
 
 In topocentric mode (`ps=topo` or `ps=local`, and by default whenever a place is given),
 `/position`, `/positions` and the extended endpoints add `points`: the ascendant, descendant,
-MC, IC, ARMC, vertex and the other chart angles of the moment and place, as in `/angles`.
+MC, IC, ARMC, nonagesimal, vertex and the other chart angles of the moment and place, as in `/angles`.
+The nonagesimal (*vitribha lagna*) is the highest point of the ecliptic, the ascendant − 90°.
+It is the midheaven of the equal house systems, and differs from `mc`, which lies on the meridian.
 These are tropical longitudes; `sid` does not change them.
 
 `/extended-position` and `/extended-positions` are the same as `/position` and `/positions`
 with `cs=all`. `dist` and `dist_speed` (AU) are the same in every system. For an observer on the Earth (`geo`, `topo` or `local`) `cs=all` needs a place, because it includes the
 horizon. From any other centre (`helio`, `seleno` and so on) there is no horizon: no place is needed and
-`azi`, `alt` and their speeds are `null`. `cs=all` is not available in `/progress`.
+`azi`, `alt` and their speeds are `null`. `cs=all` is not available in `/timeline`.
 
 **Several perspectives at once.** `/position`, `/positions`, the extended endpoints and
-`/progress` accept a combined key in `ps`:
+`/timeline` accept a combined key in `ps`:
 
 | `ps` | Blocks, in order |
 |---|---|
@@ -205,7 +207,7 @@ and with the same fields a single perspective would give:
   "geo":   { "lng": 149.3628, "lat": 2.1399, "ras": 152.2496, "dcl": 13.6985, "azi": 71.4613, "alt": 31.2518, "lng_speed": 0.4073, "...": "..." } }
 ```
 
-In `/progress` every item has its Julian Day once, as `jd`, and the same blocks:
+In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 
 ```json
 { "jd": 2461368.904225,
@@ -240,9 +242,9 @@ In `/progress` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/positions` | Several bodies' positions | `bodies`, `cs`, `ps`, `aya`, `sid` |
 | `/extended-position` | One body in all three coordinate systems | `body`, `ps`, `aya`, `sid`, place |
 | `/extended-positions` | Several bodies in all three coordinate systems | `bodies`, `ps`, `aya`, `sid`, place |
-| `/progress` | Positions over a series of times | `bodies`, `days` or `years`, `pd` |
+| `/timeline` | Positions over a series of times | `bodies`, `days` or `years`, `pd` |
 | `/ascendant` | The ascendant and the related angles, as `points`. The top-level `ascendant` field is deprecated: read `points.ascendant` | place |
-| `/ascendant-progress` | The ascendant at even steps, as `ascendants` (`jd`, `lng`), from `pdays` days before the moment (default 1) to `days` days after it (default 8), with the `points` of the moment itself | place, `days`, `pdays`, `pd` (samples per day, default 24) |
+| `/ascendant-timeline` | The ascendant at even steps, as `ascendants` (`jd`, `lng`), from `pdays` days before the moment (default 1) to `days` days after it (default 8), with the `points` of the moment itself | place, `days`, `pdays`, `pd` (samples per day, default 24) |
 | `/angles` | Ascendant, MC, vertex and the other angles | place |
 | `/houses` | Angles and house cusps: 12 per system, or 36 for the Gauquelin sectors (`G`), which are numbered clockwise from the ascendant, so their longitudes decrease. With `aya` the cusps are sidereal by the first ayanamsha named (given back as `ayanamsha`, with `sidereal: true`): they move back by its value, and whole-sign houses start at the sidereal sign of the ascendant. The `angles` stay tropical | place, `hsys`, `aya` |
 | `/ayanamsha` | Ayanamsha values | `aya` |
@@ -263,12 +265,12 @@ In `/progress` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/aspects` | Aspects between bodies at one moment | `bodies`, `aspects` or `orb`, `ps` |
 | `POST /bulk/...` | Charts and aspect searches over many records, from JSON or a spreadsheet | see [Bulk endpoints](#bulk-endpoints) |
 
-`/progress` samples positions `pd` times a day over a span given in `days` or in `years`.
+`/timeline` samples positions `pd` times a day over a span given in `days` or in `years`.
 `years` is shorthand for that many years of 365.24219 days, rounded up to a whole number
 of days: `years=2` is `days=731`. Each item has the Julian Day as `jd` and the same
 position fields whichever is used; `span` is always in days.
 
-Responses that cover a span of time (`/progress`, `/ascendant-progress`, `/rise-sets`,
+Responses that cover a span of time (`/timeline`, `/ascendant-timeline`, `/rise-sets`,
 `/stations`, `/moon-phases` and `/tithis`) carry three dates: `date`, the moment asked
 about, and `start_date` and `end_date`, the two ends of the span. Each is a full date
 object with `jd`, `utc` and `unix`. `end_date` is `null` when the request is open-ended,

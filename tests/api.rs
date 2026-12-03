@@ -323,10 +323,10 @@ async fn combined_perspectives_nest_one_block_for_each() {
     assert_eq!((hg["ps"].as_str(), keys(&hg, "bodies").as_str()), (Some("hg"), "su,mo,me,ve,ma,ju,sa,ke,ra,ea"));
     assert!(hg.get("points").is_none() && hg["bodies"][9]["helio"]["lng"].is_number() && hg["bodies"][9].get("geo").is_none());
 
-    // `/progress` nests the same blocks in every item, beside its Julian Day.
-    let series = ok(&s, &format!("/progress?jd={JD}&loc=56.1,-3.6&bodies=su,ea,ma&days=3&ps=htg")).await;
+    // `/timeline` nests the same blocks in every item, beside its Julian Day.
+    let series = ok(&s, &format!("/timeline?jd={JD}&loc=56.1,-3.6&bodies=su,ea,ma&days=3&ps=htg")).await;
     assert_eq!((series["ps"].as_str(), keys(&series, "bodies").as_str()), (Some("htg"), "su,ea,ma"));
-    let single = ok(&s, &format!("/progress?jd={JD}&bodies=ma&days=3&ps=helio")).await;
+    let single = ok(&s, &format!("/timeline?jd={JD}&bodies=ma&days=3&ps=helio")).await;
     let (sun, mars) = (series["bodies"][0]["items"].as_array().unwrap(), series["bodies"][2]["items"].as_array().unwrap());
     assert_eq!((sun.len(), mars.len()), (3, 3));
     assert_eq!(mars[1].as_object().unwrap().keys().collect::<Vec<_>>(), ["jd", "helio", "topo", "geo"]);
@@ -341,10 +341,10 @@ async fn combined_perspectives_nest_one_block_for_each() {
         assert_eq!(ok(&s, &format!("/positions?jd={JD}&loc=56.1,-3.6&bodies=ma&ps={key}")).await["ps"], name, "{key}");
     }
     // A topocentric block needs a place, a horizon needs the Earth, and only the position
-    // endpoints and /progress take several perspectives.
+    // endpoints and /timeline take several perspectives.
     for path in [
         format!("/extended-positions?jd={JD}&ps=both"),
-        format!("/progress?jd={JD}&days=2&ps=htg"),
+        format!("/timeline?jd={JD}&days=2&ps=htg"),
         format!("/positions?jd={JD}&loc=56.1,-3.6&cs=hor&ps=hg"),
         "/moon-phases?ps=tg".into(),
         "/longitudes?ps=hg&loc=56.1,-3.6".into(),
@@ -364,18 +364,19 @@ async fn chart_endpoints() {
     assert!(close(f(&v["points"]["mc"]), a.mc) && close(f(&v["points"]["descendant"]), a.descendant()) && close(f(&v["points"]["vertex"]), a.vertex));
     let v = ok(&s, &format!("/angles?{q}")).await;
     assert_eq!((f(&v["angles"]["mc"]), f(&v["angles"]["vertex"])), (a.mc, a.vertex));
+    assert!(close(f(&v["angles"]["nonagesimal"]), (a.ascendant - 90.0).rem_euclid(360.0)));
     // Hourly by default, from one day before the moment to eight days after it.
-    let v = ok(&s, &format!("/ascendant-progress?{q}")).await;
+    let v = ok(&s, &format!("/ascendant-timeline?{q}")).await;
     let list = v["ascendants"].as_array().unwrap();
     assert_eq!(list.len(), 9 * 24 + 1);
     assert!(close(f(&list[0]["jd"]), JD - 1.0) && close(f(&list[216]["jd"]), JD + 8.0));
     assert!(close(f(&list[24]["jd"]), JD) && close(f(&list[24]["lng"]), a.ascendant) && close(f(&v["points"]["mc"]), a.mc));
-    let v = ok(&s, &format!("/ascendant-progress?{q}&days=2&pdays=0&pd=4")).await;
+    let v = ok(&s, &format!("/ascendant-timeline?{q}&days=2&pdays=0&pd=4")).await;
     let list = v["ascendants"].as_array().unwrap();
     assert_eq!(list.len(), 9);
     assert!(close(f(&list[3]["lng"]), ascendant(JD + 0.75, geo)));
     for bad in ["pd=0", "days=-1", "days=1000000&pd=1000"] {
-        assert_eq!(get(&s, &format!("/ascendant-progress?{q}&{bad}")).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(get(&s, &format!("/ascendant-timeline?{q}&{bad}")).await.0, StatusCode::BAD_REQUEST, "{bad}");
     }
     let v = ok(&s, &format!("/houses?{q}&hsys=P,U,w")).await;
     let sets = v["sets"].as_array().unwrap();
@@ -663,7 +664,7 @@ async fn events_and_series() {
     assert_eq!(get(&s, &format!("/nakshatra?jd={JD}&bodies=as")).await.0, StatusCode::BAD_REQUEST);
 
     // A plain series: two samples a day for three days.
-    let v = ok(&s, &format!("/progress?jd={JD}&bodies=su,mo&days=3&pd=2")).await;
+    let v = ok(&s, &format!("/timeline?jd={JD}&bodies=su,mo&days=3&pd=2")).await;
     assert_eq!((v["unit"].as_str(), v["bodies"].as_array().unwrap().len()), (Some("days"), 2));
     let moon = v["bodies"][1]["items"].as_array().unwrap();
     assert_eq!(moon.len(), 6);
@@ -673,7 +674,7 @@ async fn events_and_series() {
     assert_eq!((v["start_date"]["utc"].as_str(), v["end_date"]["utc"].as_str()), (Some("1996-01-12T11:25:00Z"), Some("1996-01-15T11:25:00Z")));
     assert_eq!(v["end_date"]["unix"], 821_445_900 + 3 * 86_400);
     // `years` is the same series over a longer span: one sample a day, and the same fields.
-    let v = ok(&s, &format!("/progress?jd={JD}&bodies=su&years=2")).await;
+    let v = ok(&s, &format!("/timeline?jd={JD}&bodies=su&years=2")).await;
     let sun = v["bodies"][0]["items"].as_array().unwrap();
     assert_eq!((v["unit"].as_str(), sun.len()), (Some("days"), 731));
     assert_eq!((f(&v["span"]), f(&v["end_date"]["jd"])), (731.0, JD + 731.0));
@@ -682,7 +683,7 @@ async fn events_and_series() {
     let (daily, yearly) = (moon[0].as_object().unwrap(), sun[0].as_object().unwrap());
     assert!(daily.keys().eq(yearly.keys()) && !yearly.contains_key("date") && !yearly.contains_key("age"));
     // Other spans carry the same three dates; an open-ended one has no end.
-    let v = ok(&s, &format!("/ascendant-progress?jd={JD}&loc=51.5,-0.1&days=2&pdays=1")).await;
+    let v = ok(&s, &format!("/ascendant-timeline?jd={JD}&loc=51.5,-0.1&days=2&pdays=1")).await;
     assert_eq!((f(&v["date"]["jd"]), f(&v["start_date"]["jd"]), f(&v["end_date"]["jd"])), (JD, JD - 1.0, JD + 2.0));
     let v = ok(&s, &format!("/tithis?jd={JD}&num=3")).await;
     assert!(f(&v["start_date"]["jd"]) == JD && v["end_date"].is_null());
@@ -736,7 +737,7 @@ async fn information_and_errors() {
         ("/positions?cs=all", StatusCode::BAD_REQUEST),
         ("/extended-positions", StatusCode::BAD_REQUEST),
         ("/extended-position?loc=10,10", StatusCode::BAD_REQUEST),
-        ("/progress?cs=all&days=3&loc=10,10", StatusCode::BAD_REQUEST),
+        ("/timeline?cs=all&days=3&loc=10,10", StatusCode::BAD_REQUEST),
         ("/positions?ps=local", StatusCode::BAD_REQUEST),
         ("/positions?ps=martian", StatusCode::BAD_REQUEST),
         ("/positions?ps=helio&bodies=su", StatusCode::BAD_REQUEST),
@@ -754,8 +755,8 @@ async fn information_and_errors() {
         ("/rise-set?loc=10,10&twilight=dusk", StatusCode::BAD_REQUEST),
         ("/rise-set?loc=10,10&horizon=95", StatusCode::BAD_REQUEST),
         ("/rise-set?loc=10,10&refraction=maybe", StatusCode::BAD_REQUEST),
-        ("/progress?bodies=su", StatusCode::BAD_REQUEST),
-        ("/progress?days=1000000&pd=24", StatusCode::BAD_REQUEST),
+        ("/timeline?bodies=su", StatusCode::BAD_REQUEST),
+        ("/timeline?days=1000000&pd=24", StatusCode::BAD_REQUEST),
         ("/aspects?aspects=90:x", StatusCode::BAD_REQUEST),
         ("/rise-sets", StatusCode::BAD_REQUEST),
         ("/transposed-transits?loc=10,10", StatusCode::BAD_REQUEST),

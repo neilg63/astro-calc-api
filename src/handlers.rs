@@ -20,7 +20,7 @@ use crate::params::{HouseChoice, Params, Q, perspective_key};
 type Reply = Result<Json<Value>, ApiError>;
 type App = State<Arc<AppState>>;
 
-/// Most samples (bodies × times) one progress request may ask for.
+/// Most samples (bodies × times) one timeline request may ask for.
 const MAX_SAMPLES: f64 = 200_000.0;
 
 /// A moment as Julian Day, ISO UTC string and Unix seconds: the one place a date object is
@@ -158,7 +158,7 @@ pub async fn index(State(app): App) -> Json<Value> {
         "ephemeris_range": range,
         "station_table": app.stations.is_some(),
         "endpoints": [
-            "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/progress", "/ascendant", "/ascendant-progress", "/angles", "/houses",
+            "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/timeline", "/ascendant", "/ascendant-timeline", "/angles", "/houses",
             "/ayanamsha", "/rise-set", "/rise-sets", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/sphutas", "/pheno", "/aspects"
         ],
     }))
@@ -393,12 +393,12 @@ pub async fn extended_positions(app: App, Q(mut q): Q) -> Reply {
     positions(app, Q(q)).await
 }
 
-/// `/progress`: several bodies over a series of times from the date.
+/// `/timeline`: several bodies over a series of times from the date.
 ///
 /// Positions are sampled `pd` times a day over the span, which is given in `days` or in
 /// `years`, which is shorthand for that many years of 365.24219 days rounded up to a whole
 /// day. Every sample has the same fields whichever is used.
-pub async fn progress(State(app): App, Q(mut q): Q) -> Reply {
+pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
     let combined = Combined::take(&mut q)?;
     let jd = q.jd()?;
     let (cs, ps, geo) = q.view()?;
@@ -408,7 +408,7 @@ pub async fn progress(State(app): App, Q(mut q): Q) -> Reply {
     }
     let views = combined.as_ref().map_or(vec![ps], |c| c.views.clone());
     if q.all_systems() {
-        return Err(ApiError::bad("cs=all is not available for /progress; ask for one coordinate system"));
+        return Err(ApiError::bad("cs=all is not available for /timeline; ask for one coordinate system"));
     }
     let per = q.pd.unwrap_or(1.0);
     if !(per.is_finite() && per > 0.0) {
@@ -484,11 +484,11 @@ pub async fn ascendant(Q(q): Q) -> Reply {
     Ok(Json(json!({ "date": moment(jd.value()), "geo": geo_json(geo), "ascendant": points.ascendant, "points": angles_json(&points) })))
 }
 
-/// `/ascendant-progress`: the ascendant at even steps, from `pdays` days before the moment
+/// `/ascendant-timeline`: the ascendant at even steps, from `pdays` days before the moment
 /// (default 1) to `days` days after it (default 8), `pd` samples per day (default 24). The
 /// moment itself is a sample whenever `pdays × pd` is a whole number. `points` are the chart
 /// angles of the moment.
-pub async fn ascendant_progress(Q(q): Q) -> Reply {
+pub async fn ascendant_timeline(Q(q): Q) -> Reply {
     let (jd, geo) = (q.jd()?, q.require_geo()?);
     let span = |name: &str, value: Option<f64>, default: f64| match value.unwrap_or(default) {
         d if d.is_finite() && d >= 0.0 => Ok(d),
@@ -517,9 +517,16 @@ pub async fn ascendant_progress(Q(q): Q) -> Reply {
     Ok(Json(with_dates(response, jd, start, Some(jd.value() + days))))
 }
 
+/// The nonagesimal: the highest point of the ecliptic, 90° before the ascendant. It serves as
+/// the midheaven of the equal house systems.
+pub fn nonagesimal(a: &astro_calc_core::Angles) -> f64 {
+    (a.ascendant - 90.0).rem_euclid(360.0)
+}
+
 fn angles_json(a: &astro_calc_core::Angles) -> Value {
     json!({
         "ascendant": a.ascendant, "descendant": a.descendant(), "mc": a.mc, "ic": a.ic(), "armc": a.armc,
+        "nonagesimal": nonagesimal(a),
         "vertex": a.vertex, "equasc": a.equasc, "coasc1": a.coasc1, "coasc2": a.coasc2, "polasc": a.polasc,
     })
 }
