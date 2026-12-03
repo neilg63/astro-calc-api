@@ -19,8 +19,8 @@ use alphanumeric::{DecimalSeparator, detect_column_format};
 use axum::Json;
 use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
-use chrono::{NaiveDateTime, NaiveTime};
-use fuzzy_datetime::{DateOptions, DateOrder, detect_date_format_from_list, fuzzy_to_datetime};
+use chrono::NaiveDateTime;
+use fuzzy_datetime::{DateOptions, DateOrder, TimeOptions, detect_date_format_from_list, fuzzy_to_datetime, fuzzy_to_datetime_with_time_opts, fuzzy_to_time_string};
 use julian_day_converter::JulianDay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -576,8 +576,9 @@ fn number_time(written: f64, decimal_hours: bool) -> Option<String> {
         let seconds = (written * 3600.0).round() as u32;
         return Some(format!("{}:{:02}:{:02}", seconds / 3600, seconds % 3600 / 60, seconds % 60));
     }
-    let minutes = ((written - written.floor()) * 100.0).round();
-    (minutes < 60.0).then(|| format!("{}:{:02}", written.floor(), minutes))
+    // two decimals put back a final zero the number has lost, and the dot then parts
+    // hours from minutes as it does in a time typed that way
+    fuzzy_to_time_string(&format!("{written:.2}"), TimeOptions::clock()).map(|clock| clock[..5].to_string())
 }
 
 /// A cell as text: trimmed, and nothing for an empty one.
@@ -613,45 +614,23 @@ fn year_first(date: &str) -> bool {
     date.starts_with('-') || date.chars().take_while(char::is_ascii_digit).count() >= 3
 }
 
-/// A time of day as written, in the form the date-time reader takes: `hh:mm` or `hh:mm:ss`.
-/// Dots stand for colons where there are none (`11.47`), and a twelve-hour time (`3pm`,
-/// `5:45 PM`, `12.30 a.m.`) is turned into the twenty-four-hour one.
-fn clock_time(text: &str) -> Result<String, String> {
-    let bad = || format!("not a time: {text}");
-    let upper = text.trim().to_ascii_uppercase().replace("A.M.", "AM").replace("P.M.", "PM");
-    let half = ["AM", "PM"].into_iter().find(|half| upper.ends_with(half));
-    let digits = half.map_or(upper.as_str(), |_| upper[..upper.len() - 2].trim());
-    // A colon-parted time may end in a fraction of a second, so its dots are left alone.
-    let clock = if digits.contains(':') { digits.to_string() } else { digits.replace('.', ":") };
-    if clock.is_empty() || !clock.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.') {
-        return Err(bad());
-    }
-    let Some(half) = half else { return Ok(clock) };
-    // chrono reads a twelve-hour clock once it is told the shape: the hour alone gets its minutes.
-    let (clock, format) = match clock.matches(':').count() {
-        0 => (format!("{clock}:00"), "%I:%M %p"),
-        1 => (clock, "%I:%M %p"),
-        _ => (clock, "%I:%M:%S%.f %p"),
-    };
-    NaiveTime::parse_from_str(&format!("{clock} {half}"), format).map(|time| time.format("%H:%M:%S%.f").to_string()).map_err(|_| bad())
-}
-
 /// The moment a date and a time of day make together, as they are written: no offset is
 /// applied. A date that begins with the year is read so, even with its month or day missing
 /// (`1999-12`); any other, such as `23/12/1999`, is read in the `order` given. The time may be
-/// incomplete (`17` is 17:00); midnight without one.
+/// incomplete (`17` is 17:00), have dots for its colons (`11.47`) or be a twelve-hour one
+/// (`3pm`, `5:45 PM`, `12.30 a.m.`); midnight without one.
 fn written_moment(date: &str, time: Option<&str>, order: DateOrder) -> Result<NaiveDateTime, String> {
     let date = date.trim();
     let splitter = date.char_indices().find(|&(i, c)| i > 0 && matches!(c, '-' | '/' | '.')).map(|(_, c)| c);
     let options = DateOptions(if year_first(date) { DateOrder::YMD } else { order }, splitter);
-    let joined = match time {
-        Some(time) => format!("{date} {}", clock_time(time)?),
-        None => date.to_string(),
+    let Some(time) = time else {
+        return fuzzy_to_datetime(date, Some(options), Some(':')).map_err(|_| format!("not a date: {date}"));
     };
-    fuzzy_to_datetime(&joined, Some(options), Some(':')).map_err(|_| match time {
-        Some(time) => format!("not a date and time: {date} {time}"),
-        None => format!("not a date: {date}"),
-    })
+    if fuzzy_to_time_string(time, TimeOptions::clock()).is_none() {
+        return Err(format!("not a time: {time}"));
+    }
+    fuzzy_to_datetime_with_time_opts(&format!("{date} {}", time.trim()), Some(options), TimeOptions::clock())
+        .map_err(|_| format!("not a date and time: {date} {time}"))
 }
 
 /// The order of the dates in a column that do not begin with the year: the first of them
@@ -1238,8 +1217,9 @@ mod tests {
         // The column's own dates settle the order; the day comes first when none does.
         let order = |dates: &[&str]| detect_order(dates.iter().map(|d| json!(d)).collect::<Vec<_>>().iter());
         assert_eq!((order(&["03/04/1999", "12/25/2021 10:00"]), order(&["03/04/1999", "25/12/2021"]), order(&["03/04/1999", "2021-12-25"])), (DateOrder::MDY, DateOrder::DMY, DateOrder::DMY));
-        let t = |time: &str| clock_time(time);
-        assert_eq!((t("17:45").as_deref(), t("11.47").as_deref(), t("11.47.30").as_deref(), t("17:45:30.5").as_deref()), (Ok("17:45"), Ok("11:47"), Ok("11:47:30"), Ok("17:45:30.5")));
+        // The time of day is fuzzy-datetime's to read; these are the forms a sheet may hold.
+        let t = |time: &str| fuzzy_to_time_string(time, TimeOptions::clock()).ok_or(());
+        assert_eq!((t("17:45").as_deref(), t("11.47").as_deref(), t("11.47.30").as_deref(), t("17:45:30.5").as_deref()), (Ok("17:45:00"), Ok("11:47:00"), Ok("11:47:30"), Ok("17:45:30.5")));
         assert_eq!((t("2am").as_deref(), t("3pm").as_deref(), t("5:45 PM").as_deref(), t("12:00am").as_deref()), (Ok("02:00:00"), Ok("15:00:00"), Ok("17:45:00"), Ok("00:00:00")));
         assert_eq!((t("12.30 p.m.").as_deref(), t("11:23:19 pm").as_deref()), (Ok("12:30:00"), Ok("23:23:19")));
         // A twelve-hour time in any of its usual spellings.
@@ -1249,7 +1229,11 @@ mod tests {
         for written in ["5:45 am", "5:45am", "5:45 AM", "5.45 a.m.", "05:45Am"] {
             assert_eq!(t(written).as_deref(), Ok("05:45:00"), "{written}");
         }
-        assert!(t("13pm").is_err() && t("noon").is_err() && t("").is_err());
+        // PM after an afternoon hour of the twenty-four-hour clock only repeats it; AM contradicts it.
+        assert_eq!(t("13pm").as_deref(), Ok("13:00:00"));
+        assert!(t("13am").is_err() && t("noon").is_err() && t("").is_err());
+        assert_eq!(written_moment("1999-12-23", Some("5:45:30.5 pm"), DateOrder::DMY).map(|m| m.to_string()).as_deref(), Ok("1999-12-23 17:45:30.500"));
+        assert_eq!(written_moment("1999-12-23", Some("noon"), DateOrder::DMY), Err("not a time: noon".to_string()));
         assert_eq!((parse_offset("+05:30"), parse_offset("-0300"), parse_offset("2"), parse_offset("Z")), (Ok(5.5), Ok(-3.0), Ok(2.0), Ok(0.0)));
         assert_eq!(split_date_time("1973-04-17T11:23:19Z"), ("1973-04-17", Some("11:23:19"), Some("Z")));
         assert_eq!(split_date_time("1973-04-17 11:23+02:00"), ("1973-04-17", Some("11:23"), Some("+02:00")));
@@ -1392,7 +1376,7 @@ mod tests {
         assert_eq!(formats["record"]["date"], json!({ "column": "date", "pattern": "d/m/Y", "order": "dmy", "separator": "/", "settled": true, "example": "6/11/1974" }));
         assert_eq!((formats["record"]["time"]["pattern"].as_str(), formats["record"]["time"]["example"].as_str()), (Some("H.M"), Some("17.45")));
         t.time_strings(&mapping, Target::Charts);
-        assert_eq!((&t.rows[0]["time"], &t.rows[1]["time"], &t.rows[2]["time"]), (&json!("17:45"), &json!("9:30"), &json!("0:05")));
+        assert_eq!((&t.rows[0]["time"], &t.rows[1]["time"], &t.rows[2]["time"]), (&json!("17:45"), &json!("09:30"), &json!("00:05")));
         let read = Items::read(&t, t.rows.len(), &mapping, Target::Charts).unwrap();
         assert_eq!(read.errors.len(), 0, "{:?}", read.errors);
         let jd = |i: usize| read.items[i].1["jd"].as_f64().unwrap();

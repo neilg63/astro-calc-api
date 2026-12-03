@@ -159,7 +159,7 @@ pub async fn index(State(app): App) -> Json<Value> {
         "station_table": app.stations.is_some(),
         "endpoints": [
             "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/progress", "/ascendant", "/ascendant-progress", "/angles", "/houses",
-            "/ayanamsha", "/rise-set", "/rise-sets", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/pheno", "/aspects"
+            "/ayanamsha", "/rise-set", "/rise-sets", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/sphutas", "/pheno", "/aspects"
         ],
     }))
 }
@@ -1070,8 +1070,76 @@ pub async fn indian_day(State(app): App, Q(q): Q) -> Reply {
         "kind": format!("{:?}", d.kind), "is_day_time": d.is_day_time(),
         "day_length": d.day_length(), "daylight_length": d.daylight_length(), "night_length": d.night_length(),
         "progress": d.progress(), "muhurta": d.muhurta(), "ghati": d.ghati(), "vighati": d.vighati(), "lipta": d.lipta(),
-        "half_day_muhurta": d.half_day_muhurta(), "weekday": d.weekday_index(geo.solar_offset_secs()),
+        "half_day_muhurta": d.half_day_muhurta(), "weekday": crate::sphuta::weekday(d.rise_jd, geo.solar_offset_secs()),
         "display": d.to_ghati_string(),
+    })))
+}
+
+/// `/sphutas`: the upagrahas, special lagnas and sphuṭas of a moment at a place, as
+/// sidereal longitudes.
+pub async fn sphutas(State(app): App, Q(q): Q) -> Reply {
+    use crate::sphuta::{Point, Sources, UPAGRAHAS, lagnas, part_lords, santana_tithi, sphutas};
+    use astro_calc_core::Yoga;
+    let (jd, geo, opts) = (q.jd()?, q.require_geo()?, q.rise_set_options()?);
+    let aya = q.ayanamshas()?.first().copied().unwrap_or(Ayanamsha::TrueCitra);
+    let ps = q.perspective()?;
+    if !matches!(ps, Perspective::Geocentric | Perspective::Topocentric) {
+        return Err(ApiError::bad("sphutas need an observer on the Earth: ps=geo or ps=topo"));
+    }
+    let eph = &app.eph;
+    let day = eph.indian_day(jd, geo, opts)?;
+    let is_day = day.is_day_time();
+    let weekday = crate::sphuta::weekday(day.rise_jd, geo.solar_offset_secs());
+    // The eighths divide the daylight or the night, whichever the moment falls in.
+    let (start, length) = if is_day { (day.rise_jd, day.daylight_length()) } else { (day.set_jd, day.night_length()) };
+    let sidereal_ascendant = |t: f64| -> Result<f64, ApiError> { Ok(to_sidereal(astro_calc_core::ascendant(t, geo), eph.ayanamsha(t, aya)?)) };
+    let mut upagrahas = Vec::with_capacity(UPAGRAHAS.len());
+    let mut gulika = 0.0;
+    for u in UPAGRAHAS {
+        let t = start + u.fraction(weekday, is_day) * length;
+        let lng = sidereal_ascendant(t)?;
+        if u.key == "gulika" {
+            gulika = lng;
+        }
+        upagrahas.push(json!({ "key": u.key, "name": u.name, "lord": u.lord, "part": u.part(weekday, is_day) + 1, "date": moment(t), "lng": lng }));
+    }
+    let bodies = [Body::Sun, Body::Moon, Body::Mars, Body::Venus, Body::Jupiter, Body::TrueNode];
+    let lngs = eph.calc_longitudes(&bodies, jd, geo, ps, Some(aya))?;
+    let [sun, moon, mars, venus, jupiter, rahu] = [0, 1, 2, 3, 4, 5].map(|i| lngs[i].lng);
+    let sun_at_sunrise = eph.calc_longitude(Body::Sun, day.rise_jd, geo, ps, Some(aya))?.value;
+    // The core library's yoga is geocentric; seen from the place, the sum is made here.
+    let yoga_sum = if ps == Perspective::Geocentric { eph.yoga_sum(jd, aya)?.value.0 } else { (sun + moon).rem_euclid(360.0) };
+    let ascendant = sidereal_ascendant(jd.value())?;
+    let sources = Sources { ascendant, sun, moon, mars, venus, jupiter, rahu, gulika, yoga_sum, sun_at_sunrise, progress: day.progress() };
+    let list = |points: Vec<Point>| -> Vec<Value> {
+        points
+            .into_iter()
+            .map(|p| {
+                let mut v = json!({ "key": p.key, "name": p.name, "lng": p.lng });
+                if let Some(lord) = p.lord {
+                    let nakshatra = Nakshatra::from_sidereal(p.lng);
+                    v["nakshatra"] = nakshatra.summary_json();
+                    v["lord"] = json!(lord);
+                }
+                v
+            })
+            .collect()
+    };
+    Ok(Json(json!({
+        "date": moment(jd.value()), "geo": geo_json(geo), "ps": perspective_key(ps), "options": rise_set_json(&opts),
+        "ayanamsha": { "key": aya.key(), "name": aya.name(), "value": eph.ayanamsha(jd, aya)? },
+        "day": {
+            "rise": moment(day.rise_jd), "set": moment(day.set_jd), "next_rise": moment(day.next_rise_jd),
+            "kind": format!("{:?}", day.kind), "is_day_time": is_day, "weekday": weekday, "progress": day.progress(),
+            "part_length": length / 8.0, "part_lords": part_lords(weekday, is_day),
+        },
+        "sources": {
+            "as": ascendant, "su": sun, "mo": moon, "ma": mars, "ve": venus, "ju": jupiter, "ra": rahu,
+            "sun_at_sunrise": sun_at_sunrise,
+        },
+        "yoga": { "num": Yoga::from_sum(yoga_sum).num(), "sum": yoga_sum, "fraction": Yoga::fraction(yoga_sum) },
+        "upagrahas": upagrahas, "lagnas": list(lagnas(&sources)), "sphutas": list(sphutas(&sources)),
+        "santana_tithi": santana_tithi(sun, moon),
     })))
 }
 

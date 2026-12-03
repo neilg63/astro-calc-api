@@ -8,7 +8,7 @@ authors = ["Neil Gardner"]
 readme = "README.md"
 
 [dependencies]
-astro-calc-core = { version = "0.2.4", features = ["parallel"] }
+astro-calc-core = { version = "0.2.5", features = ["parallel"] }
 axum = { version = "0.8", features = ["multipart"] }
 chrono = "0.4"
 julian_day_converter = "0.4.6"
@@ -17,8 +17,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 dotenvy = "0.15.7"
 is-truthy = "0.1.2"
-spreadsheet-to-json = "0.5.3"
-fuzzy-datetime = "0.1.5"
+spreadsheet-to-json = "0.5.4"
+fuzzy-datetime = "0.1.6"
 alphanumeric = { version = "0.2.0", features = ["cell_analysis"] }
 
 [dev-dependencies]

@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "astro-calc-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aspect360",
  "chrono",
@@ -416,9 +416,9 @@ dependencies = [
 
 [[package]]
 name = "fuzzy-datetime"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75ce7ea1ee492dc7f4ebba68456e116527cd23b0683b9588e963afab8f6afd55"
+checksum = "89e6f885beefe4be97706b3bc772c346a0be8fa769bd10817ed8b43bcb511ce9"
 dependencies = [
  "chrono",
  "simple-string-patterns",
@@ -966,9 +966,9 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "spreadsheet-to-json"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b27d47f553ad1d1dbfde0f91d516580f3fd176eaaf09a9274c9336742b35305e"
+checksum = "7dcb88ebc5f6404a8aba1c8034f68c5672a7bc17e4b91fdae8bf03c0360ce9e4"
 dependencies = [
  "alphanumeric",
  "calamine",

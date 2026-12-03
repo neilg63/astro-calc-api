@@ -901,6 +901,71 @@ async fn bulk_aspect_searches_return_only_matches() {
 }
 
 #[tokio::test]
+async fn upagrahas_lagnas_and_sphutas() {
+    let Some(s) = state() else { return };
+    // A Monday afternoon in 1966: before 1970, where the weekday must still be right.
+    let place = "dt=1966-07-18T15:00:00&loc=49.78,12.3";
+    let v = ok(&s, &format!("/sphutas?{place}")).await;
+    assert_eq!((v["ayanamsha"]["key"].as_str(), v["day"]["weekday"].as_u64(), v["day"]["is_day_time"].as_bool()), (Some("tc"), Some(1), Some(true)));
+    assert_eq!(ok(&s, &format!("/indian-day?{place}")).await["weekday"].as_u64(), Some(1));
+    assert_eq!(v["day"]["part_lords"], serde_json::json!(["mo", "ma", "me", "ju", "ve", "sa", "", "su"]));
+    let item = |list: &str, key: &str| v[list].as_array().unwrap().iter().find(|p| p["key"] == key).unwrap_or_else(|| panic!("no {key}")).clone();
+    let lng = |list: &str, key: &str| f(&item(list, key)["lng"]);
+    let turn = |x: f64| x.rem_euclid(360.0);
+    let same = |a: f64, b: f64| (turn(a - b + 180.0) - 180.0).abs() < 1e-6;
+    assert_eq!((v["upagrahas"].as_array().unwrap().len(), v["lagnas"].as_array().unwrap().len(), v["sphutas"].as_array().unwrap().len()), (6, 6, 11));
+
+    // On a Monday Saturn's is the sixth part of the daylight. Gulika is the ascendant at its
+    // start and Mandi at its middle, both sidereal.
+    let (rise, set) = (f(&v["day"]["rise"]["jd"]), f(&v["day"]["set"]["jd"]));
+    let (gulika, mandi) = (item("upagrahas", "gulika"), item("upagrahas", "mandi"));
+    assert_eq!((gulika["part"].as_u64(), gulika["lord"].as_str(), mandi["part"].as_u64()), (Some(6), Some("sa"), Some(6)));
+    assert!(close(f(&gulika["date"]["jd"]), rise + (set - rise) * 5.0 / 8.0));
+    assert!(close(f(&mandi["date"]["jd"]), rise + (set - rise) * 5.5 / 8.0));
+    let asc = ok(&s, &format!("/ascendant?jd={}&loc=49.78,12.3", f(&gulika["date"]["jd"]))).await;
+    let aya = ok(&s, &format!("/ayanamsha?jd={}&aya=tc", f(&gulika["date"]["jd"]))).await;
+    assert!(same(lng("upagrahas", "gulika"), f(&asc["points"]["ascendant"]) - f(&aya["ayanamshas"][0]["value"])));
+
+    // The sources are the sidereal longitudes of /longitudes, and the sums are made from them.
+    let src = &v["sources"];
+    assert_eq!(v["ps"], "geo");
+    for (ps, of) in [("geo", &v), ("topo", &ok(&s, &format!("/sphutas?{place}&ps=topo")).await)] {
+        let lngs = ok(&s, &format!("/longitudes?{place}&bodies=su,mo,ra&aya=tc&ps={ps}")).await;
+        for (i, key) in ["su", "mo", "ra"].into_iter().enumerate() {
+            assert!(close(f(&of["sources"][key]), f(&lngs["longitudes"][i]["lng"])), "{ps} {key}");
+        }
+        assert!(same(f(&of["yoga"]["sum"]), f(&of["sources"]["su"]) + f(&of["sources"]["mo"])));
+    }
+    let (asc, su, mo, ra, g) = (f(&src["as"]), f(&src["su"]), f(&src["mo"]), f(&src["ra"]), lng("upagrahas", "gulika"));
+    assert!(same(lng("sphutas", "yogi_sphuta"), su + mo + 280.0 / 3.0) && same(lng("sphutas", "avayogi_sphuta"), su + mo + 280.0));
+    assert!(same(f(&v["yoga"]["sum"]), su + mo) && f(&v["yoga"]["fraction"]) < 1.0);
+    assert!(same(lng("sphutas", "prana_sphuta"), asc * 5.0 + g) && same(lng("sphutas", "deha_sphuta"), mo * 8.0 + g) && same(lng("sphutas", "mrtyu_sphuta"), g * 7.0 + su));
+    assert!(same(lng("sphutas", "tri_sphuta"), asc + mo + g) && same(lng("sphutas", "panca_sphuta"), asc + mo + g + su + ra));
+    assert!(same(lng("sphutas", "bhrgu_bindu"), (mo + ra) / 2.0));
+    assert_eq!(item("sphutas", "yogi_sphuta")["lord"], item("sphutas", "yogi_sphuta")["nakshatra"]["lord"]);
+    assert!(item("sphutas", "bija_sphuta").get("lord").is_none());
+
+    // The lagnas start from the Sun at sunrise and keep pace with the day.
+    let (sunrise_sun, progress) = (f(&src["sun_at_sunrise"]), f(&v["day"]["progress"]));
+    assert!(same(lng("lagnas", "bhava_lagna"), sunrise_sun + progress * 360.0));
+    assert!(same(lng("lagnas", "hora_lagna"), sunrise_sun + progress * 720.0) && same(lng("lagnas", "ghati_lagna"), sunrise_sun + progress * 1800.0));
+    assert!((lng("lagnas", "varnada_lagna") % 30.0 - asc % 30.0).abs() < 1e-6 && (lng("lagnas", "indu_lagna") % 30.0 - mo % 30.0).abs() < 1e-6);
+
+    // After sunset the night is divided instead, beginning with the fifth weekday lord.
+    let night = ok(&s, "/sphutas?dt=1966-07-18T22:00:00&loc=49.78,12.3&aya=lahiri").await;
+    assert_eq!((night["day"]["is_day_time"].as_bool(), night["day"]["weekday"].as_u64(), night["ayanamsha"]["key"].as_str()), (Some(false), Some(1), Some("lh")));
+    assert_eq!(night["day"]["part_lords"][0], "ve");
+    let g = &night["upagrahas"][0];
+    assert_eq!((g["key"].as_str(), g["part"].as_u64()), (Some("gulika"), Some(2)));
+    let set = f(&night["day"]["set"]["jd"]);
+    assert!((f(&g["date"]["jd"]) - (set + (f(&night["day"]["next_rise"]["jd"]) - set) / 8.0)).abs() < 1e-9);
+
+    // A place is required.
+    let (status, body) = get(&s, "/sphutas?dt=1966-07-18T22:00:00").await;
+    assert_eq!((status, body["valid"].as_bool()), (StatusCode::BAD_REQUEST, Some(false)));
+}
+
+#[tokio::test]
 async fn dasha_periods() {
     let Some(s) = state() else { return };
     // The systems and seeds a menu needs, without a calculation.

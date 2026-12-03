@@ -258,6 +258,7 @@ In `/progress` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/dasha` | Planetary periods counted from a seed point's nakshatra | `seed`, `system`, `years`, `year_length`, `depth`, `at`, `aya`, place for `as` |
 | `/dasha/systems` | The dasha systems with their lords and years, and the seed points | none |
 | `/indian-day` | The sunrise-to-sunrise day and its time units | place, rise/set options |
+| `/sphutas` | Upagrahas, special lagnas and sphutas, as sidereal longitudes | place, `aya`, `ps`, rise/set options |
 | `/pheno` | Phase, elongation, diameter and magnitude | `bodies` |
 | `/aspects` | Aspects between bodies at one moment | `bodies`, `aspects` or `orb`, `ps` |
 | `POST /bulk/...` | Charts and aspect searches over many records, from JSON or a spreadsheet | see [Bulk endpoints](#bulk-endpoints) |
@@ -351,6 +352,79 @@ each entry counts towards `num`. A list holds 2,000 items at most, and a search 
 stops forty years after the date, so a slow planet may return fewer than asked for. The
 ascendant cannot be listed.
 
+
+### Upagrahas, special lagnas and sphutas
+
+`/sphutas` gives, for a moment at a place, three lists of calculated points of Indian
+astrology. A place is required, since all of them depend on the local sunrise or the
+ascendant. Every longitude is sidereal by the first key in `aya`, or True Citra (`tc`) when
+none is given. Positions are geocentric unless `ps=topo` asks for them as seen from the place.
+
+```
+/sphutas?dt=1966-07-18T15:00:00&loc=49.78,12.3
+```
+
+Each item has a `key`, a `name` and its `lng`.
+
+**`upagrahas`.** The daylight (sunrise to sunset) or the night (sunset to the next sunrise),
+whichever the moment falls in, is divided into eight equal parts. By day the first belongs to
+the lord of the weekday and the rest follow in weekday order (`su`, `mo`, `ma`, `me`, `ju`,
+`ve`, `sa`), with one part left without a lord; by night the first belongs to the lord of the
+fifth weekday counted from the day's own. An upagraha is the ascendant at a moment within its
+lord's part. Each item also has `lord`, `part` (1 to 8) and `date`, that moment.
+
+| Key | Lord | Moment within the part |
+|---|---|---|
+| `gulika` | `sa` | Its start |
+| `mandi` | `sa` | Its middle |
+| `kala` | `su` | Its middle |
+| `mrtyu` | `ma` | Its middle |
+| `yamaghantaka` | `ju` | Its middle |
+| `ardhaprahara` | `me` | Its middle |
+
+**`lagnas`.**
+
+| Key | How it is made |
+|---|---|
+| `sri_lagna` | The ascendant plus the part of its nakshatra the Moon has travelled, as that part of 360° |
+| `indu_lagna` | The values of the lords of the ninth signs from the ascendant and from the Moon are added (Sun 30, Moon 16, Mars 6, Mercury 8, Jupiter 10, Venus 12, Saturn 1); the remainder after twelves is counted in signs from the Moon's own, and the Moon's degree within its sign is kept |
+| `ghati_lagna` | The Sun's longitude at sunrise plus five turns of the zodiac per day |
+| `bhava_lagna` | The same, one turn per day |
+| `hora_lagna` | The same, two turns per day |
+| `varnada_lagna` | From the signs of the ascendant and `hora_lagna`, counted from Aries when odd and back from Pisces when even: added if both are odd or both even, otherwise subtracted. The ascendant's degree within its sign is kept |
+
+The three lagnas that start from the Sun at sunrise advance in proportion to the day from
+sunrise to sunrise (`day.progress`), not by clock time.
+
+**`sphutas`.** Sums of longitudes, taken round the circle.
+
+| Key | Sum |
+|---|---|
+| `yogi_sphuta` | Sun + Moon + 93°20′; with its `nakshatra` and that nakshatra's `lord`, the yogi |
+| `avayogi_sphuta` | `yogi_sphuta` + 186°40′; with `nakshatra` and `lord`, the avayogi |
+| `bija_sphuta` | Sun + Venus + Jupiter |
+| `ksetra_sphuta` | Moon + Mars + Jupiter |
+| `prana_sphuta` | 5 × ascendant + Gulika |
+| `deha_sphuta` | 8 × Moon + Gulika |
+| `mrtyu_sphuta` | 7 × Gulika + Sun |
+| `tri_sphuta` | Ascendant + Moon + Gulika |
+| `catu_sphuta` | `tri_sphuta` + Sun |
+| `panca_sphuta` | `catu_sphuta` + Rahu (the true node) |
+| `bhrgu_bindu` | The plain mean of the Moon's and Rahu's longitudes, (Moon + Rahu) / 2 |
+
+The response also has:
+
+| Field | Meaning |
+|---|---|
+| `day` | The sunrise-to-sunrise day: `rise`, `set`, `next_rise`, `is_day_time`, `weekday` (Sunday 0, by the local date of the sunrise), `progress`, `part_length` in days and `part_lords`, the lords of the eight parts in order (`""` for the one without) |
+| `sources` | The sidereal longitudes used: `as`, `su`, `mo`, `ma`, `ve`, `ju`, `ra` and `sun_at_sunrise` |
+| `yoga` | The yoga in force: `num` (1 to 27), the `sum` of the Sun's and Moon's longitudes it is counted on, and the `fraction` of it that has passed |
+| `santana_tithi` | The tithi (1 to 30) of five times the Moon's elongation from the Sun |
+
+Sunrise and sunset follow the rise/set options, as for `/indian-day`. The rules are those
+of one tradition and have variants: some treat Gulika and Mandi as one point, define
+`tri_sphuta` as the sum of the prana, deha and mrtyu sphutas, or take `bhrgu_bindu` as the
+middle of the shorter arc. These are not offered as options yet.
 
 ### Dashas
 

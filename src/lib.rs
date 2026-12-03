@@ -11,6 +11,7 @@ pub mod handlers;
 mod nakshatra;
 pub mod params;
 pub mod sheet;
+mod sphuta;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -76,6 +77,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/dasha", get(handlers::dasha))
         .route("/dasha/systems", get(handlers::dasha_systems))
         .route("/indian-day", get(handlers::indian_day))
+        .route("/sphutas", get(handlers::sphutas))
         .route("/pheno", get(handlers::pheno))
         .route("/aspects", get(handlers::aspects))
         .route("/bulk/charts", post(bulk::charts))
