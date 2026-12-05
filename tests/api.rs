@@ -675,13 +675,19 @@ async fn events_and_series() {
     // The 1st and the 16th begin at the new and the full moon.
     let phases = ok(&s, &format!("/moon-phases?jd={JD}&days=31")).await;
     for phase in phases["phases"].as_array().unwrap() {
-        let same = tithis.iter().find(|t| t["phase"] == phase["phase"]);
+        let same = tithis.iter().find(|t| t["phase_offset"] == 0 && t["phase"] == phase["phase"]);
         match phase["phase"].as_u64() {
             Some(1 | 3) => assert!((f(&same.unwrap()["jd"]) - f(&phase["jd"])).abs() < 1e-6, "{phase}"),
             _ => assert!(same.is_none()),
         }
     }
-    assert!(tithis.iter().all(|t| t["phase"].is_null() || t["phase"].is_u64()));
+    // Each has the phase in force as it begins; the 1st and the 16th alone begin at one.
+    for tithi in tithis {
+        let num = tithi["num"].as_u64().unwrap();
+        assert_eq!(tithi["phase"].as_u64().unwrap(), (num - 1) * 12 / 90 + 1, "{tithi}");
+        // Its offset is in karanas, two to a tithi: even in the 1st and 3rd phases, odd in the others.
+        assert_eq!(tithi["phase_offset"].as_u64().unwrap(), (num - 1) * 2 % 15, "{tithi}");
+    }
     // The quarters fall within a tithi: they are listed apart, each as `/moon-phases` has it.
     let between = v["phases"].as_array().unwrap();
     assert_eq!(between.iter().map(|p| p["phase"].as_u64().unwrap()).collect::<std::collections::BTreeSet<_>>(), [2, 4].into());
@@ -702,7 +708,11 @@ async fn events_and_series() {
     let karanas = k["karanas"].as_array().unwrap();
     assert_eq!((karanas.len(), k["tithis"].is_null()), (60, true));
     assert_eq!(karanas[0]["num"], k["karana"]["num"]);
-    assert!(karanas.iter().any(|c| c["phase"] == 2) && karanas.iter().any(|c| c["phase"] == 4));
+    for karana in karanas {
+        let num = karana["num"].as_u64().unwrap();
+        assert_eq!(karana["phase"].as_u64().unwrap(), (num - 1) / 15 + 1, "{karana}");
+        assert_eq!(karana["phase_offset"].as_u64().unwrap(), (num - 1) % 15, "{karana}");
+    }
     assert_eq!(k["phases"], serde_json::json!([]));
     assert!(karanas.iter().all(|c| c["tithi"].as_u64() == Some(c["num"].as_u64().unwrap().div_ceil(2))));
 

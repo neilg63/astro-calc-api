@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use astro_calc_core::{
-    Ayanamsha, Body, BodyPos, BodyPosExt, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Karana, MoonPhase, Perspective, Phenomena, Station, Tithi, named_stars,
+    Ayanamsha, Body, BodyPos, BodyPosExt, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Karana, Perspective, Phenomena, Station, Tithi, named_stars,
     to_sidereal,
 };
 use axum::extract::State;
@@ -867,17 +867,29 @@ pub async fn moon_phases(State(app): App, Q(q): Q) -> Reply {
     Ok(Json(with_dates(response, jd, jd.value(), q.jd_end(jd)?.map(JdUt::value))))
 }
 
+/// The number of the Moon phase in force at an elongation: 1 from the new moon, 2 from the
+/// first quarter, 3 from the full moon, 4 from the last quarter.
+fn phase_in_force(elongation: f64) -> u8 {
+    (elongation.rem_euclid(360.0) / 90.0) as u8 + 1
+}
+
+/// How far into that phase an elongation is, in karanas (6° steps): 0 at the phase itself,
+/// up to 14.
+fn phase_offset(elongation: f64) -> u8 {
+    ((elongation.rem_euclid(360.0) / Karana::SPAN).round() as u32 % 15) as u8
+}
+
 fn tithi_json(t: Tithi) -> Value {
     json!({
         "num": t.num(), "paksha": t.paksha().name(), "day": t.day(), "name": t.name(),
-        "phase": t.phase_at_start().map(MoonPhase::num),
+        "phase": phase_in_force(t.start_angle()), "phase_offset": phase_offset(t.start_angle()),
     })
 }
 
 fn karana_json(k: Karana) -> Value {
     json!({
         "num": k.num(), "name": k.name().name(), "tithi": k.tithi().num(), "half": if k.is_first_half() { 1 } else { 2 },
-        "phase": k.phase_at_start().map(MoonPhase::num),
+        "phase": phase_in_force(k.start_angle()), "phase_offset": phase_offset(k.start_angle()),
     })
 }
 
@@ -895,8 +907,9 @@ fn begins(jd: JdUt, what: Value) -> Value {
 /// lunar month), or up to an end date. With `karanas=1` it lists the sixty half tithis
 /// instead. Always geocentric, so the times are the same everywhere. Each has `lng`, the
 /// Moon's ecliptic longitude at the moment it begins: tropical, or sidereal when an
-/// ayanamsha is named in `aya`, which changes nothing else, and `phase`, the number of the
-/// Moon phase it begins at (1 new moon to 4 last quarter) or null. `phases` lists the
+/// ayanamsha is named in `aya`, which changes nothing else; `phase`, the number of the Moon
+/// phase in force as it begins (1 new moon to 4 last quarter); and `phase_offset`, how many
+/// karanas into that phase it begins, 0 where it begins at the phase itself. `phases` lists the
 /// phases within the span that fall at no boundary of the list, the quarters among tithis,
 /// each with its time, `phase` and `lng`.
 pub async fn tithis(State(app): App, Q(q): Q) -> Reply {

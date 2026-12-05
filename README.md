@@ -323,12 +323,14 @@ date (`dt2`, `jd2`, `days` or `years`). Each item has the moment (`jd`, or as `d
 | `paksha` | `Shukla` (waxing, 1 to 15) or `Krishna` (waning, 16 to 30) |
 | `day` | The day within the paksha, 1 to 15 |
 | `name` | Pratipada to Chaturdashi, then Purnima (15) or Amavasya (30) |
-| `phase` | The Moon phase it begins at: `1` (new moon) for the 1st and `3` (full moon) for the 16th; otherwise `null` |
+| `phase` | The Moon phase in force as it begins: 1 from the new moon, 2 from the first quarter, 3 from the full moon, 4 from the last quarter |
+| `phase_offset` | How many karanas (half tithis) into that phase it begins, 0 to 14: 0 for the 1st and the 16th, which begin at the new and the full moon. It rises by 2 from one tithi to the next: 0, 2 … 14 for tithis 1 to 8, then 1, 3 … 13 for tithis 9 to 15 |
 | `lng` | The Moon's ecliptic longitude as it begins: tropical, or sidereal when `aya` names an ayanamsha |
 
 With `karanas=1` the list is of karanas instead, the sixty halves of the tithis, in a
-`karanas` array: `num` (1 to 60), `name`, `tithi`, `half` (1 or 2), `lng` and `phase`, which
-here marks all four phases (1 new moon, 2 first quarter, 3 full moon, 4 last quarter).
+`karanas` array: `num` (1 to 60), `name`, `tithi`, `half` (1 or 2), `lng`, `phase` and
+`phase_offset`, which here counts 0 to 14 within each phase: it is 0 for the 1st, 16th, 31st
+and 46th karanas, which begin at the new moon, first quarter, full moon and last quarter.
 
 The quarters fall in the middle of the 8th and the 23rd tithi, at no boundary. A separate
 `phases` array holds the phases within the span of the list that none of its items begins
