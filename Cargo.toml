@@ -8,7 +8,7 @@ authors = ["Neil Gardner"]
 readme = "README.md"
 
 [dependencies]
-astro-calc-core = { version = "0.2.6", features = ["parallel"] }
+astro-calc-core = { version = "0.2.7", features = ["parallel"] }
 axum = { version = "0.8", features = ["multipart"] }
 chrono = "0.4"
 julian_day_converter = "0.4.7"

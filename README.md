@@ -187,6 +187,12 @@ with `cs=all`. `dist` and `dist_speed` (AU) are the same in every system. For an
 horizon. From any other centre (`helio`, `seleno` and so on) there is no horizon: no place is needed and
 `azi`, `alt` and their speeds are `null`. `cs=all` is not available in `/timeline`.
 
+`/extended-pheno` is `/extended-positions` with each body's phenomena nested under `pheno`
+(`phase_angle`, `illuminated`, `elongation`, `diameter`, `magnitude`, `tilt`), as seen from
+the same perspective; `pheno=1` on either extended endpoint does the same. `pheno` is left
+out for a body with no phenomena (a lunar node, for example) and for any body seen from
+anywhere but the Earth.
+
 **Several perspectives at once.** `/position`, `/positions`, the extended endpoints and
 `/timeline` accept a combined key in `ps`:
 
@@ -242,6 +248,7 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/positions` | Several bodies' positions | `bodies`, `cs`, `ps`, `aya`, `sid` |
 | `/extended-position` | One body in all three coordinate systems | `body`, `ps`, `aya`, `sid`, place |
 | `/extended-positions` | Several bodies in all three coordinate systems | `bodies`, `ps`, `aya`, `sid`, place |
+| `/extended-pheno` | The same, with each body's phenomena under `pheno` | `bodies`, `ps`, `aya`, `sid`, place |
 | `/timeline` | Positions over a series of times | `bodies`, `days` or `years`, `pd` |
 | `/ascendant` | The ascendant and the related angles, as `points`. The top-level `ascendant` field is deprecated: read `points.ascendant` | place |
 | `/ascendant-timeline` | The ascendant at even steps, as `ascendants` (`jd`, `lng`), from `pdays` days before the moment (default 1) to `days` days after it (default 8), with the `points` of the moment itself | place, `days`, `pdays`, `pd` (samples per day, default 24) |
@@ -261,7 +268,7 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/dasha/systems` | The dasha systems with their lords and years, and the seed points | none |
 | `/indian-day` | The sunrise-to-sunrise day and its time units | place, rise/set options |
 | `/sphutas` | Upagrahas, special lagnas and sphutas, as sidereal longitudes | place, `aya`, `ps`, rise/set options |
-| `/pheno` | Phase, elongation, diameter and magnitude | `bodies` |
+| `/pheno` | Phase, elongation, diameter, magnitude and axial tilt | `bodies` |
 | `/aspects` | Aspects between bodies at one moment | `bodies`, `aspects` or `orb`, `ps` |
 | `POST /bulk/...` | Charts and aspect searches over many records, from JSON or a spreadsheet | see [Bulk endpoints](#bulk-endpoints) |
 

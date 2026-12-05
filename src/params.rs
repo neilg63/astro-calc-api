@@ -94,6 +94,9 @@ pub struct Params {
     #[serde(default, deserialize_with = "flag")]
     pub dip: Option<bool>,
     /// Rise/set: `1` to use geocentric positions (no parallax).
+    /// Adds each body's phenomena to its extended position, under `pheno`.
+    #[serde(default, deserialize_with = "flag")]
+    pub pheno: Option<bool>,
     #[serde(default, deserialize_with = "flag")]
     pub geoc: Option<bool>,
     /// Rise/set: `1` to ignore the body's ecliptic latitude.

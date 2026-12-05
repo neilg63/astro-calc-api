@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use astro_calc_core::{
-    Ayanamsha, Body, BodyPos, BodyPosExt, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Karana, Perspective, Station, Tithi, named_stars,
+    Ayanamsha, Body, BodyPos, BodyPosExt, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Karana, Perspective, Phenomena, Station, Tithi, named_stars,
     to_sidereal,
 };
 use axum::Json;
@@ -81,24 +81,43 @@ pub(crate) fn body_json(p: &BodyPos, cs: CoordSystem, ps: Perspective, sidereal:
     v
 }
 
-/// A position in all three coordinate systems.
+/// The phenomena of a body, without its key.
+fn pheno_json(p: &Phenomena) -> Value {
+    let mut v = json!({
+        "phase_angle": p.phase_angle, "illuminated": p.illuminated, "elongation": p.elongation,
+        "diameter": p.diameter, "magnitude": if p.magnitude.is_nan() { Value::Null } else { json!(p.magnitude) },
+    });
+    if let Some(tilt) = p.tilt {
+        v["tilt"] = json!(tilt);
+    }
+    v
+}
+
+/// A position in all three coordinate systems, with the body's phenomena under `pheno`
+/// where the position carries them.
 fn ext_json(p: &BodyPosExt, sidereal: Option<f64>) -> Value {
-    json!({
+    let mut v = json!({
         "key": p.body.to_string(),
         "lng": sidereal.map_or(p.lng, |aya| to_sidereal(p.lng, aya)), "lat": p.lat,
         "ras": p.ras, "dcl": p.dcl, "azi": p.azi, "alt": p.alt,
         "lng_speed": p.lng_speed, "lat_speed": p.lat_speed, "ras_speed": p.ras_speed, "dcl_speed": p.dcl_speed,
         "azi_speed": p.azi_speed, "alt_speed": p.alt_speed,
         "dist": p.dist, "dist_speed": p.dist_speed,
-    })
+    });
+    if let Some(pheno) = &p.pheno {
+        v["pheno"] = pheno_json(pheno);
+    }
+    v
 }
 
 /// Positions in every coordinate system the perspective allows. An observer on the Earth
 /// gets all three. From any other centre there is no horizon, so the ecliptic and
-/// equatorial angles are given and `azi`, `alt` and their speeds are null.
-fn ext_list(app: &AppState, bodies: &[Body], jd: JdUt, geo: GeoPos, ps: Perspective, sidereal: Option<f64>) -> Result<Vec<Value>, ApiError> {
+/// equatorial angles are given and `azi`, `alt` and their speeds are null. With `pheno`
+/// each body seen from the Earth that has phenomena carries them too.
+fn ext_list(app: &AppState, bodies: &[Body], jd: JdUt, geo: GeoPos, ps: Perspective, sidereal: Option<f64>, pheno: bool) -> Result<Vec<Value>, ApiError> {
     if ps.is_earth_based() {
-        return Ok(app.eph.calc_positions_ext(bodies, jd, geo, ps)?.iter().map(|p| ext_json(p, sidereal)).collect());
+        let list = if pheno { app.eph.calc_positions_ext_pheno(bodies, jd, geo, ps)? } else { app.eph.calc_positions_ext(bodies, jd, geo, ps)? };
+        return Ok(list.iter().map(|p| ext_json(p, sidereal)).collect());
     }
     let ecliptic = app.eph.calc_positions(bodies, jd, geo, CoordSystem::Ecliptic, ps)?;
     let equatorial = app.eph.calc_positions(bodies, jd, geo, CoordSystem::Equatorial, ps)?;
@@ -158,7 +177,7 @@ pub async fn index(State(app): App) -> Json<Value> {
         "ephemeris_range": range,
         "station_table": app.stations.is_some(),
         "endpoints": [
-            "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/timeline", "/ascendant", "/ascendant-timeline", "/angles", "/houses",
+            "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/extended-pheno", "/timeline", "/ascendant", "/ascendant-timeline", "/angles", "/houses",
             "/ayanamsha", "/rise-set", "/rise-sets", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/sphutas", "/pheno", "/aspects"
         ],
     }))
@@ -276,7 +295,7 @@ impl PositionQuery<'_> {
     /// Bodies as JSON from one perspective, in one coordinate system or in all three.
     fn seen(&self, bodies: &[Body], ps: Perspective) -> Result<Vec<Value>, ApiError> {
         if self.q.all_systems() {
-            ext_list(self.app, bodies, self.jd, self.geo, ps, self.sid)
+            ext_list(self.app, bodies, self.jd, self.geo, ps, self.sid, self.q.pheno == Some(true))
         } else {
             Ok(self.app.eph.calc_positions(bodies, self.jd, self.geo, self.cs, ps)?.iter().map(|p| body_json(p, self.cs, ps, self.sid)).collect())
         }
@@ -391,6 +410,14 @@ pub async fn extended_position(app: App, Q(mut q): Q) -> Reply {
 pub async fn extended_positions(app: App, Q(mut q): Q) -> Reply {
     q.cs = Some("all".into());
     positions(app, Q(q)).await
+}
+
+/// `/extended-pheno`: `/extended-positions` with each body's phenomena under `pheno`,
+/// as `pheno=1` gives there. Bodies with no phenomena, and bodies seen from anywhere but
+/// the Earth, have no `pheno`.
+pub async fn extended_pheno(app: App, Q(mut q): Q) -> Reply {
+    q.pheno = Some(true);
+    extended_positions(app, Q(q)).await
 }
 
 /// `/timeline`: several bodies over a series of times from the date.
@@ -1150,7 +1177,7 @@ pub async fn sphutas(State(app): App, Q(q): Q) -> Reply {
     })))
 }
 
-/// `/pheno`: phase, elongation, apparent diameter and magnitude of each body.
+/// `/pheno`: phase, elongation, apparent diameter, magnitude and axial tilt of each body.
 pub async fn pheno(State(app): App, Q(q): Q) -> Reply {
     let jd = q.jd()?;
     let bodies = q.bodies(&[Body::Sun, Body::Moon, Body::Mercury, Body::Venus, Body::Mars, Body::Jupiter, Body::Saturn, Body::Uranus, Body::Neptune, Body::Pluto])?;
@@ -1159,10 +1186,9 @@ pub async fn pheno(State(app): App, Q(q): Q) -> Reply {
         .phenomena_set(&bodies, jd)?
         .iter()
         .map(|p| {
-            json!({
-                "key": p.body.to_string(), "phase_angle": p.phase_angle, "illuminated": p.illuminated, "elongation": p.elongation,
-                "diameter": p.diameter, "magnitude": if p.magnitude.is_nan() { Value::Null } else { json!(p.magnitude) },
-            })
+            let mut v = json!({ "key": p.body.to_string() });
+            v.as_object_mut().expect("an object").extend(pheno_json(p).as_object().cloned().unwrap_or_default());
+            v
         })
         .collect();
     Ok(Json(json!({ "date": moment(jd.value()), "bodies": list })))

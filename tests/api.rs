@@ -544,6 +544,31 @@ async fn chart_endpoints() {
 
     let v = ok(&s, &format!("/pheno?jd={JD}&bodies=ve,ce")).await;
     assert!(close(f(&v["bodies"][0]["magnitude"]), s.eph.phenomena(Body::Venus, JD).unwrap().magnitude));
+    // Venus spins backwards; Ceres has no known rotation axis, so no tilt.
+    assert!((f(&v["bodies"][0]["tilt"]) - 177.36).abs() < 0.02);
+    assert!(v["bodies"][1].get("tilt").is_none());
+
+    // Extended positions with phenomena: the same positions, with `pheno` where it applies.
+    let q = format!("jd={JD}&loc=56.1,-3.6&ps=topo&bodies=su,mo,ma,ra");
+    let plain = ok(&s, &format!("/extended-positions?{q}")).await;
+    let with = ok(&s, &format!("/extended-pheno?{q}")).await;
+    assert_eq!(ok(&s, &format!("/extended-positions?{q}&pheno=1")).await["bodies"], with["bodies"]);
+    for (a, b) in plain["bodies"].as_array().unwrap().iter().zip(with["bodies"].as_array().unwrap()) {
+        assert!(a.get("pheno").is_none());
+        let mut stripped = b.clone();
+        stripped.as_object_mut().unwrap().remove("pheno");
+        assert_eq!(&stripped, a);
+        assert_eq!(b.get("pheno").is_some(), b["key"] != "ra", "{}", b["key"]);
+    }
+    let mars = &with["bodies"][2]["pheno"];
+    assert!(mars.get("key").is_none());
+    assert!((f(&mars["tilt"]) - 25.19).abs() < 0.02);
+    for field in ["phase_angle", "illuminated", "elongation", "diameter", "magnitude"] {
+        assert!(mars[field].is_number(), "{field}");
+    }
+    // Seen from the Sun there are no phenomena; with two perspectives only the Earth's block has them.
+    let helio = ok(&s, &format!("/extended-pheno?jd={JD}&ps=helio&bodies=ea,ma")).await;
+    assert!(helio["bodies"].as_array().unwrap().iter().all(|b| b.get("pheno").is_none()));
 }
 
 #[tokio::test]

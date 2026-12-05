@@ -59,6 +59,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/positions", get(handlers::positions))
         .route("/extended-position", get(handlers::extended_position))
         .route("/extended-positions", get(handlers::extended_positions))
+        .route("/extended-pheno", get(handlers::extended_pheno))
         .route("/timeline", get(handlers::timeline))
         // Former names, kept so existing clients keep working.
         .route("/progress", get(handlers::timeline))
