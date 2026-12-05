@@ -11,7 +11,7 @@ pub mod handlers;
 mod nakshatra;
 pub mod params;
 pub mod sheet;
-mod lots;
+mod greek_lots;
 mod sphuta;
 
 use std::path::Path;

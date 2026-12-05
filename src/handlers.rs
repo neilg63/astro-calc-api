@@ -1181,7 +1181,7 @@ pub async fn sphutas(State(app): App, Q(q): Q) -> Reply {
 /// them. Tropical longitudes, or sidereal ones when an ayanamsha is named in `aya`. A chart
 /// counts as a day chart from sunrise to sunset, as the rise/set options define them.
 pub async fn greek_lots(State(app): App, Q(q): Q) -> Reply {
-    use crate::lots::{Sources, lots};
+    use crate::greek_lots::{Sources, lots};
     let (jd, geo, opts) = (q.jd()?, q.require_geo()?, q.rise_set_options()?);
     let ps = q.perspective()?;
     if !matches!(ps, Perspective::Geocentric | Perspective::Topocentric) {
