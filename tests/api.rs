@@ -55,12 +55,20 @@ async fn dates_offsets_and_locations() {
     assert!((f(&utc["date"]["jd"]) - JD).abs() < 1e-8);
     assert_eq!(utc["date"]["utc"], "1996-01-12T11:25:00Z");
     assert_eq!(utc["date"]["unix"], 821_445_900);
-    // A date is a Julian Day unless `df` asks for another form, or for all of them.
-    let plain = ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su").await;
-    assert_eq!(plain["date"].as_object().unwrap().keys().collect::<Vec<_>>(), ["jd"]);
-    assert_eq!(ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su&df=iso").await["date"], serde_json::json!({ "utc": "1996-01-12T11:25:00Z" }));
-    assert_eq!(ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su&df=unix").await["date"], serde_json::json!({ "unix": 821_445_900 }));
+    // The date that heads an answer has all three forms, whatever `df` says.
+    for df in ["", "&df=jd", "&df=iso", "&df=unix"] {
+        assert_eq!(ok(&s, &format!("/positions?dt=1996-01-12T11:25:00&bodies=su{df}")).await["date"], utc["date"], "{df}");
+    }
     assert_eq!(get(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su&df=nope").await.0, StatusCode::BAD_REQUEST);
+    // In a listing each time has one form: a Julian Day unless `df` asks for another.
+    let listed = |df: &'static str| {
+        let s = s.clone();
+        async move { ok(&s, &format!("/rise-set?dt=1996-01-12T11:25:00&loc=56.1,-3.6&bodies=su{df}")).await["bodies"][0]["rise"].clone() }
+    };
+    assert_eq!(listed("").await.as_object().unwrap().keys().collect::<Vec<_>>(), ["jd"]);
+    assert_eq!(listed("&df=iso").await.as_object().unwrap().keys().collect::<Vec<_>>(), ["utc"]);
+    assert_eq!(listed("&df=unix").await.as_object().unwrap().keys().collect::<Vec<_>>(), ["unix"]);
+    assert_eq!(listed("&df=all").await.as_object().unwrap().keys().collect::<Vec<_>>(), ["jd", "utc", "unix"]);
     // The same moment given as local time one hour east of Greenwich, three ways, and as a JD.
     for query in ["dt=1996-01-12T12:25:00&tzoh=1", "dt=1996-01-12T12:25:00&tzom=60", "dt=1996-01-12T12:25:00&tzos=3600", "jd=2450094.9756944445&tzoh=5"] {
         let v = ok(&s, &format!("/positions?{query}&bodies=su")).await;
@@ -604,14 +612,14 @@ async fn events_and_series() {
     assert!((f(&topo["phases"][0]["jd"]) - f(&phases[0]["jd"])).abs() > 1e-4);
     // Each phase has one time, its number and the Moon's longitude: no name, no other time.
     let first = phases[0].as_object().unwrap();
-    assert_eq!(first.keys().map(String::as_str).collect::<Vec<_>>(), ["jd", "num", "lng"]);
+    assert_eq!(first.keys().map(String::as_str).collect::<Vec<_>>(), ["jd", "phase", "lng"]);
     let moon = s.eph.calc_longitude(Body::Moon, f(&phases[0]["jd"]), GeoPos::default(), Perspective::Geocentric, None).unwrap().value;
     assert!((f(&phases[0]["lng"]) - moon).abs() < 1e-6);
     // At the new moon the Moon is at the Sun's longitude; at the full moon, opposite it.
     for phase in phases {
         let sun = s.eph.calc_longitude(Body::Sun, f(&phase["jd"]), GeoPos::default(), Perspective::Geocentric, None).unwrap().value;
         let apart = (f(&phase["lng"]) - sun).rem_euclid(360.0);
-        let want = (phase["num"].as_f64().unwrap() - 1.0) * 90.0;
+        let want = (phase["phase"].as_f64().unwrap() - 1.0) * 90.0;
         assert!(((apart - want + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.01, "{phase}");
     }
     // `df` picks the form of the time.
@@ -637,9 +645,9 @@ async fn events_and_series() {
         let unix = ok(&s, &format!("{path}&df=unix")).await;
         let secs = unix.pointer(list).unwrap()[format!("{field}unix")].as_f64().unwrap_or_else(|| panic!("{path}: no unix time"));
         assert!((secs - (jd - 2_440_587.5) * 86_400.0).abs() < 1.0, "{path}");
-        // The date of the request follows suit.
-        assert!(iso["date"].get("jd").is_none() && iso["date"]["utc"].is_string(), "{path}");
-        assert!(plain["date"]["jd"].is_number() && plain["date"].get("utc").is_none(), "{path}");
+        // The date of the request stays whole.
+        assert!(iso["date"]["jd"].is_number() && iso["date"]["utc"].is_string(), "{path}");
+        assert_eq!(iso["date"], plain["date"], "{path}");
     }
     // With an ayanamsha the longitude is sidereal.
     let sid = ok(&s, &format!("/moon-phases?jd={JD}&num=1&aya=true_citra")).await;
@@ -652,18 +660,37 @@ async fn events_and_series() {
     assert_eq!(tithis[0]["num"], v["tithi"]["num"]);
     assert!(f(&tithis[0]["jd"]) <= JD && f(&tithis[1]["jd"]) > JD);
     assert!(close(f(&tithis[1]["jd"]), s.eph.next_tithi(JD).unwrap().jd.value()));
+    // Each has the Moon's longitude as it begins: the Sun's plus 12° for each tithi gone by.
+    for tithi in tithis {
+        let sun = s.eph.calc_longitude(Body::Sun, f(&tithi["jd"]), GeoPos::default(), Perspective::Geocentric, None).unwrap().value;
+        let ahead = (f(&tithi["lng"]) - sun).rem_euclid(360.0);
+        let want = (tithi["num"].as_f64().unwrap() - 1.0) * 12.0;
+        assert!(((ahead - want + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.01, "{tithi}");
+    }
+    let sid = ok(&s, &format!("/tithis?jd={JD}&aya=true_citra&karanas=1")).await;
+    assert!(sid["sidereal"] == true && sid["karanas"][0]["lng"].is_number() && v["sidereal"] == false);
     for pair in tithis.windows(2) {
         assert_eq!(pair[1]["num"].as_u64().unwrap(), pair[0]["num"].as_u64().unwrap() % 30 + 1);
     }
     // The 1st and the 16th begin at the new and the full moon.
     let phases = ok(&s, &format!("/moon-phases?jd={JD}&days=31")).await;
     for phase in phases["phases"].as_array().unwrap() {
-        let name = ["New", "FirstQuarter", "Full", "LastQuarter"][phase["num"].as_u64().unwrap() as usize - 1];
-        let same = tithis.iter().find(|t| t["phase"] == name);
-        match Some(name) {
-            Some("New" | "Full") => assert!((f(&same.unwrap()["jd"]) - f(&phase["jd"])).abs() < 1e-6, "{phase}"),
+        let same = tithis.iter().find(|t| t["phase"] == phase["phase"]);
+        match phase["phase"].as_u64() {
+            Some(1 | 3) => assert!((f(&same.unwrap()["jd"]) - f(&phase["jd"])).abs() < 1e-6, "{phase}"),
             _ => assert!(same.is_none()),
         }
+    }
+    assert!(tithis.iter().all(|t| t["phase"].is_null() || t["phase"].is_u64()));
+    // The quarters fall within a tithi: they are listed apart, each as `/moon-phases` has it.
+    let between = v["phases"].as_array().unwrap();
+    assert_eq!(between.iter().map(|p| p["phase"].as_u64().unwrap()).collect::<std::collections::BTreeSet<_>>(), [2, 4].into());
+    for quarter in between {
+        assert_eq!(quarter.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["jd", "phase", "lng"]);
+        let same = phases["phases"].as_array().unwrap().iter().find(|p| p["phase"] == quarter["phase"] && (f(&p["jd"]) - f(&quarter["jd"])).abs() < 1e-6);
+        assert!(same.is_some() || f(&quarter["jd"]) < JD, "{quarter}");
+        let within = tithis.iter().rfind(|t| f(&t["jd"]) <= f(&quarter["jd"])).unwrap();
+        assert!([8, 23].contains(&within["num"].as_u64().unwrap()), "{quarter}");
     }
     let new = tithis.iter().find(|t| t["num"] == 1).unwrap();
     assert_eq!((new["paksha"].as_str(), new["name"].as_str(), new["day"].as_u64()), (Some("Shukla"), Some("Pratipada"), Some(1)));
@@ -675,7 +702,8 @@ async fn events_and_series() {
     let karanas = k["karanas"].as_array().unwrap();
     assert_eq!((karanas.len(), k["tithis"].is_null()), (60, true));
     assert_eq!(karanas[0]["num"], k["karana"]["num"]);
-    assert!(karanas.iter().any(|c| c["phase"] == "FirstQuarter") && karanas.iter().any(|c| c["phase"] == "LastQuarter"));
+    assert!(karanas.iter().any(|c| c["phase"] == 2) && karanas.iter().any(|c| c["phase"] == 4));
+    assert_eq!(k["phases"], serde_json::json!([]));
     assert!(karanas.iter().all(|c| c["tithi"].as_u64() == Some(c["num"].as_u64().unwrap().div_ceil(2))));
 
     // Nakshatras: the Moon by default, True Citra unless another ayanamsha is named.

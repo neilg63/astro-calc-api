@@ -261,7 +261,7 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/transposed-transits` | Rise, set and meridian transits of those transposed places, day by day | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps`, `days`, `pdays`, rise/set options |
 | `/stations` | Current speed and retrograde stations | `bodies`, `num`, `before`, or a range |
 | `/moon-phases` | The next lunar phases, with the Moon's longitude at each | `num`, or a range; `ps`, `aya` |
-| `/tithis` | The lunar days of the Indian calendar and when each begins | `num`, or a range; `karanas` |
+| `/tithis` | The lunar days of the Indian calendar, when each begins and the Moon's longitude then | `num`, or a range; `karanas`, `aya` |
 | `/nakshatra` | The lunar mansion of the Moon (the birth star) or of other bodies | `bodies`, `aya`, place for `as` |
 | `/nakshatras` | The nakshatras a body passes through, with the moment it enters each | `bodies`, `aya`, `num` or an end date |
 | `/dasha` | Planetary periods counted from a seed point's nakshatra | `seed`, `system`, `years`, `year_length`, `depth`, `at`, `aya`, place for `as` |
@@ -280,17 +280,19 @@ position fields whichever is used; `span` is always in days.
 
 Responses that cover a span of time (`/timeline`, `/ascendant-timeline`, `/rise-sets`,
 `/stations`, `/moon-phases` and `/tithis`) carry three dates: `date`, the moment asked
-about, and `start_date` and `end_date`, the two ends of the span. Each is a date
-object: see the time format below. `end_date` is `null` when the request is open-ended,
+about, and `start_date` and `end_date`, the two ends of the span. Each is a full date
+object with `jd`, `utc` and `unix`. `end_date` is `null` when the request is open-ended,
 e.g. the next `num` tithis.
 
-Each phase of `/moon-phases` has its time, `num` (1 new moon, 2 first quarter, 3 full moon,
-4 last quarter) and `lng`, the Moon's ecliptic longitude at that moment: tropical, or
+Each phase of `/moon-phases` has its time, `phase` (1 new moon, 2 first quarter, 3 full
+moon, 4 last quarter) and `lng`, the Moon's ecliptic longitude at that moment: tropical, or
 sidereal when `aya` names an ayanamsha.
 
-**Time format.** `df` chooses how every time in a response is written, on every endpoint:
+**Time format.** The dates that head a response (`date`, `start_date`, `end_date` and the
+like) are always whole date objects: `{ "jd": …, "utc": …, "unix": … }`. In listings each
+time is given in one form, which `df` chooses, on every endpoint:
 
-| `df` | A date object such as `date` | A time given alone |
+| `df` | A date object in a listing, such as `rise` | A time given alone |
 |---|---|---|
 | `jd` (default) | `{ "jd": 2450094.97569 }` | `jd`, `start_jd`, `end_jd` |
 | `iso` | `{ "utc": "1996-01-12T11:25:00Z" }` | `utc`, `start_utc`, `end_utc` |
@@ -298,8 +300,8 @@ sidereal when `aya` names an ayanamsha.
 | `all` | `{ "jd": …, "utc": …, "unix": … }` | as `jd` |
 
 Events that carry their time among other fields (a station, a tithi, a moon phase) have
-that one key in the same way. A Julian Day converts to Unix time as
-`(jd − 2440587.5) × 86400` seconds.
+that one key in the same way. `utc` is a UTC date-time ending in `Z`; `unix` is in whole
+seconds, so multiply by 1000 for JavaScript.
 
 `/rise-sets` covers the local days from `pdays` before the date (default 1) up to `days`
 after it (default 8): nine days by default. The default bodies are the Sun, Moon and the
@@ -321,12 +323,20 @@ date (`dt2`, `jd2`, `days` or `years`). Each item has the moment (`jd`, or as `d
 | `paksha` | `Shukla` (waxing, 1 to 15) or `Krishna` (waning, 16 to 30) |
 | `day` | The day within the paksha, 1 to 15 |
 | `name` | Pratipada to Chaturdashi, then Purnima (15) or Amavasya (30) |
-| `phase` | `New` for the 1st and `Full` for the 16th, which begin at those phases; otherwise `null` |
+| `phase` | The Moon phase it begins at: `1` (new moon) for the 1st and `3` (full moon) for the 16th; otherwise `null` |
+| `lng` | The Moon's ecliptic longitude as it begins: tropical, or sidereal when `aya` names an ayanamsha |
 
 With `karanas=1` the list is of karanas instead, the sixty halves of the tithis, in a
-`karanas` array: `num` (1 to 60), `name`, `tithi`, `half` (1 or 2) and `phase`, which here
-marks all four phases. The response also gives the `elongation` at the date and the `tithi`
-and `karana` then in force.
+`karanas` array: `num` (1 to 60), `name`, `tithi`, `half` (1 or 2), `lng` and `phase`, which
+here marks all four phases (1 new moon, 2 first quarter, 3 full moon, 4 last quarter).
+
+The quarters fall in the middle of the 8th and the 23rd tithi, at no boundary. A separate
+`phases` array holds the phases within the span of the list that none of its items begins
+at, each with its time, `phase` and `lng` as in `/moon-phases`: the quarters for tithis, and
+none for karanas, where the array is empty.
+
+The response also gives the `elongation` at the date and the `tithi` and `karana` then in
+force.
 
 Tithis are geocentric, so the times are the same everywhere on Earth and no place is needed.
 They are a difference of two longitudes, so no ayanamsha is involved either. A tithi lasts

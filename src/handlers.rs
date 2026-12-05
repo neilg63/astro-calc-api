@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use astro_calc_core::{
-    Ayanamsha, Body, BodyPos, BodyPosExt, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Karana, Perspective, Phenomena, Station, Tithi, named_stars,
+    Ayanamsha, Body, BodyPos, BodyPosExt, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Karana, MoonPhase, Perspective, Phenomena, Station, Tithi, named_stars,
     to_sidereal,
 };
 use axum::extract::State;
@@ -837,8 +837,8 @@ pub async fn stations(State(app): App, Q(q): Q) -> Reply {
 /// `/moon-phases`: the next `num` principal phases (default 4), or all those up to an end
 /// date. Topocentric if the perspective is on the Earth's surface; geocentric otherwise.
 ///
-/// Each phase has its time, its number (1 new moon, 2 first quarter, 3 full moon, 4 last
-/// quarter) and `lng`, the Moon's ecliptic longitude at that moment from the same
+/// Each has its time, `phase` (1 new moon, 2 first quarter, 3 full moon, 4 last quarter)
+/// and `lng`, the Moon's ecliptic longitude at that moment from the same
 /// perspective: tropical, or sidereal when an ayanamsha is named in `aya`.
 pub async fn moon_phases(State(app): App, Q(q): Q) -> Reply {
     let jd = q.jd()?;
@@ -855,7 +855,7 @@ pub async fn moon_phases(State(app): App, Q(q): Q) -> Reply {
     let (elongation, speed) = app.eph.moon_elongation(jd)?.value;
     let mut list = Vec::with_capacity(phases.len());
     for p in &phases {
-        let mut v = json!({ "jd": p.jd.value(), "num": p.phase.num() });
+        let mut v = json!({ "jd": p.jd.value(), "phase": p.phase.num() });
         v["lng"] = json!(app.eph.calc_longitude(Body::Moon, p.jd, geo, ps, aya)?.value);
         list.push(v);
     }
@@ -870,14 +870,14 @@ pub async fn moon_phases(State(app): App, Q(q): Q) -> Reply {
 fn tithi_json(t: Tithi) -> Value {
     json!({
         "num": t.num(), "paksha": t.paksha().name(), "day": t.day(), "name": t.name(),
-        "phase": t.phase_at_start().map(|p| format!("{p:?}")),
+        "phase": t.phase_at_start().map(MoonPhase::num),
     })
 }
 
 fn karana_json(k: Karana) -> Value {
     json!({
         "num": k.num(), "name": k.name().name(), "tithi": k.tithi().num(), "half": if k.is_first_half() { 1 } else { 2 },
-        "phase": k.phase_at_start().map(|p| format!("{p:?}")),
+        "phase": k.phase_at_start().map(MoonPhase::num),
     })
 }
 
@@ -893,7 +893,12 @@ fn begins(jd: JdUt, what: Value) -> Value {
 /// `/tithis`: the lunar days of the Indian calendar, each with the moment it begins. The
 /// list opens with the tithi in force at the date and runs for `num` tithis (default 30, a
 /// lunar month), or up to an end date. With `karanas=1` it lists the sixty half tithis
-/// instead. Always geocentric, so the times are the same everywhere; no ayanamsha is involved.
+/// instead. Always geocentric, so the times are the same everywhere. Each has `lng`, the
+/// Moon's ecliptic longitude at the moment it begins: tropical, or sidereal when an
+/// ayanamsha is named in `aya`, which changes nothing else, and `phase`, the number of the
+/// Moon phase it begins at (1 new moon to 4 last quarter) or null. `phases` lists the
+/// phases within the span that fall at no boundary of the list, the quarters among tithis,
+/// each with its time, `phase` and `lng`.
 pub async fn tithis(State(app): App, Q(q): Q) -> Reply {
     let jd = q.jd()?;
     let halves = q.karanas == Some(true);
@@ -910,16 +915,35 @@ pub async fn tithis(State(app): App, Q(q): Q) -> Reply {
     };
     let first = list.iter().rposition(|(start, _)| *start <= jd.value()).unwrap_or(0);
     list.drain(..first);
-    if end.is_none() {
+    // The listing runs to the end date, or to the end of the last tithi or karana listed.
+    let mut until = to.value();
+    if end.is_none() && list.len() > num {
+        until = list[num].0;
         list.truncate(num);
+    }
+    let (aya, ayanamsha) = longitude_ayanamsha(&app, &q, jd)?;
+    let moon = |at: f64| app.eph.calc_longitude(Body::Moon, at, GeoPos::default(), Perspective::Geocentric, aya).map(|lng| lng.value);
+    for (start, item) in &mut list {
+        item["lng"] = json!(moon(*start)?);
+    }
+    // The phases that no item of the list begins at.
+    let mut between = Vec::new();
+    if let Some((opens, _)) = list.first() {
+        for p in app.eph.moon_phases(*opens, until)? {
+            let at = p.jd.value();
+            if list.iter().all(|(start, _)| (start - at).abs() > 1e-3) {
+                between.push(json!({ "jd": at, "phase": p.phase.num(), "lng": moon(at)? }));
+            }
+        }
     }
     let (elongation, speed) = app.eph.moon_elongation(jd)?.value;
     let mut v = json!({
-        "ps": "geocentric",
+        "ps": "geocentric", "sidereal": aya.is_some(), "ayanamsha": ayanamsha,
         "elongation": elongation, "elongation_speed": speed,
         "tithi": tithi_json(Tithi::from_elongation(elongation)), "karana": karana_json(Karana::from_elongation(elongation)),
     });
     v[if halves { "karanas" } else { "tithis" }] = list.into_iter().map(|(_, item)| item).collect();
+    v["phases"] = Value::Array(between);
     Ok(Json(with_dates(v, jd, jd.value(), end.map(JdUt::value))))
 }
 
