@@ -1198,3 +1198,35 @@ async fn bulk_sheet_size_limit() {
     assert_eq!(post_form(&small, "/bulk/sheet/preview", ("people.csv", people), &[]).await.0, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(post_form(&s, "/bulk/sheet/preview", ("people.csv", people), &[]).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn greek_lots() {
+    let Some(s) = state() else { return };
+    let same = |a: f64, b: f64| ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs() < 1e-6;
+    // Noon and midnight at Greenwich: a day chart and a night chart.
+    for (jd, is_day) in [(2_460_000.0, true), (2_460_000.5, false)] {
+        let q = format!("jd={jd}&loc=51.48,0");
+        let v = ok(&s, &format!("/greek-lots?{q}")).await;
+        assert_eq!(v["is_day_time"], is_day);
+        assert_eq!(v["sidereal"], false);
+        let lots = v["lots"].as_array().unwrap();
+        assert_eq!(lots.len(), 13);
+        let lng = |key: &str| f(&lots.iter().find(|l| l["key"] == key).unwrap_or_else(|| panic!("no {key}"))["lng"]);
+        let longitudes = ok(&s, &format!("/longitudes?{q}&ps=geo&bodies=su,mo,ve")).await;
+        let [su, mo, ve] = [0, 1, 2].map(|i| f(&longitudes["longitudes"][i]["lng"]));
+        let asc = f(&v["ascendant"]);
+        let (by_day, by_night) = (asc + mo - su, asc + su - mo);
+        assert!(same(lng("fortune"), if is_day { by_day } else { by_night }));
+        assert!(same(lng("spirit"), if is_day { by_night } else { by_day }));
+        assert!(same(lng("sex_male"), asc + ve - su));
+        assert!(same(lng("exaltation"), if is_day { asc + 19.0 - su } else { asc + 33.0 - mo }));
+        // Sidereal: lots made of arcs move with the ascendant, by the ayanamsha.
+        let sid = ok(&s, &format!("/greek-lots?{q}&aya=true_citra")).await;
+        let aya = f(&sid["ayanamsha"]["value"]);
+        assert_eq!(sid["sidereal"], true);
+        let sid_lng = |key: &str| f(&sid["lots"].as_array().unwrap().iter().find(|l| l["key"] == key).unwrap()["lng"]);
+        assert!(same(f(&sid["ascendant"]), asc - aya) && same(sid_lng("fortune"), lng("fortune") - aya));
+    }
+    assert_eq!(get(&s, "/greek-lots?jd=2460000").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get(&s, "/greek-lots?jd=2460000&loc=51.48,0&ps=helio").await.0, StatusCode::BAD_REQUEST);
+}

@@ -268,6 +268,7 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/dasha/systems` | The dasha systems with their lords and years, and the seed points | none |
 | `/indian-day` | The sunrise-to-sunrise day and its time units | place, rise/set options |
 | `/sphutas` | Upagrahas, special lagnas and sphutas, as sidereal longitudes | place, `aya`, `ps`, rise/set options |
+| `/greek-lots` | Greek lots (Fortune, Spirit and the lots built on them) | place, `aya`, `ps`, rise/set options |
 | `/pheno` | Phase, elongation, diameter, magnitude and axial tilt | `bodies` |
 | `/aspects` | Aspects between bodies at one moment | `bodies`, `aspects` or `orb`, `ps` |
 | `POST /bulk/...` | Charts and aspect searches over many records, from JSON or a spreadsheet | see [Bulk endpoints](#bulk-endpoints) |
