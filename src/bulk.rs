@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 use astro_calc_core::{AspectCriteria, AspectHit, AspectMatch, Body, CalcError, ChartInput, ChartKind, ChartOptions, CoordSystem, GeoPos, JdUt, KeyedError, Perspective};
-use axum::Json;
+use axum::Json as JsonBody;
+use crate::reply::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
@@ -22,7 +23,7 @@ use crate::params::{Params, Q};
 
 type Reply = Result<Json<Value>, ApiError>;
 type App = State<Arc<AppState>>;
-type Body_ = Result<Json<Value>, JsonRejection>;
+type Body_ = Result<JsonBody<Value>, JsonRejection>;
 
 /// Most records one request may carry.
 pub const MAX_RECORDS: usize = 100_000;
@@ -139,7 +140,7 @@ fn error_json(reference: &str, message: impl ToString) -> Value {
 }
 
 fn body(body: Body_) -> Result<Value, ApiError> {
-    body.map(|Json(v)| v).map_err(|e| ApiError::bad(format!("invalid JSON body: {}", e.body_text())))
+    body.map(|JsonBody(v)| v).map_err(|e| ApiError::bad(format!("invalid JSON body: {}", e.body_text())))
 }
 
 pub(crate) fn check_size(n: usize, max: usize) -> Result<(), ApiError> {

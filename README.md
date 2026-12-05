@@ -260,7 +260,7 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/transposed-positions` | Each body's place at a historic moment, carried into the sky of the date, in all three coordinate systems | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps` |
 | `/transposed-transits` | Rise, set and meridian transits of those transposed places, day by day | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps`, `days`, `pdays`, rise/set options |
 | `/stations` | Current speed and retrograde stations | `bodies`, `num`, `before`, or a range |
-| `/moon-phases` | The next lunar phases | `num`, or a range; `ps` |
+| `/moon-phases` | The next lunar phases, with the Moon's longitude at each | `num`, or a range; `ps`, `aya` |
 | `/tithis` | The lunar days of the Indian calendar and when each begins | `num`, or a range; `karanas` |
 | `/nakshatra` | The lunar mansion of the Moon (the birth star) or of other bodies | `bodies`, `aya`, place for `as` |
 | `/nakshatras` | The nakshatras a body passes through, with the moment it enters each | `bodies`, `aya`, `num` or an end date |
@@ -280,9 +280,26 @@ position fields whichever is used; `span` is always in days.
 
 Responses that cover a span of time (`/timeline`, `/ascendant-timeline`, `/rise-sets`,
 `/stations`, `/moon-phases` and `/tithis`) carry three dates: `date`, the moment asked
-about, and `start_date` and `end_date`, the two ends of the span. Each is a full date
-object with `jd`, `utc` and `unix`. `end_date` is `null` when the request is open-ended,
+about, and `start_date` and `end_date`, the two ends of the span. Each is a date
+object: see the time format below. `end_date` is `null` when the request is open-ended,
 e.g. the next `num` tithis.
+
+Each phase of `/moon-phases` has its time, `num` (1 new moon, 2 first quarter, 3 full moon,
+4 last quarter) and `lng`, the Moon's ecliptic longitude at that moment: tropical, or
+sidereal when `aya` names an ayanamsha.
+
+**Time format.** `df` chooses how every time in a response is written, on every endpoint:
+
+| `df` | A date object such as `date` | A time given alone |
+|---|---|---|
+| `jd` (default) | `{ "jd": 2450094.97569 }` | `jd`, `start_jd`, `end_jd` |
+| `iso` | `{ "utc": "1996-01-12T11:25:00Z" }` | `utc`, `start_utc`, `end_utc` |
+| `unix` | `{ "unix": 821445900 }` | `unix`, `start_unix`, `end_unix` |
+| `all` | `{ "jd": …, "utc": …, "unix": … }` | as `jd` |
+
+Events that carry their time among other fields (a station, a tithi, a moon phase) have
+that one key in the same way. A Julian Day converts to Unix time as
+`(jd − 2440587.5) × 86400` seconds.
 
 `/rise-sets` covers the local days from `pdays` before the date (default 1) up to `days`
 after it (default 8): nine days by default. The default bodies are the Sun, Moon and the
@@ -296,7 +313,7 @@ that day, e.g. the Sun in polar winter. At most 20,000 body-days per request.
 A tithi is one of thirty equal 12° steps of the Moon − Sun elongation, numbered from the new
 moon. `/tithis` lists them with the moment each begins, opening with the tithi in force at
 the date. It gives `num` of them (default 30, one lunar month), or all those up to an end
-date (`dt2`, `jd2`, `days` or `years`). Each item has the moment (`jd`, `utc`, `unix`) and:
+date (`dt2`, `jd2`, `days` or `years`). Each item has the moment (`jd`, or as `df` asks) and:
 
 | Field | Meaning |
 |---|---|
@@ -624,7 +641,7 @@ many-to-many list; chart B is the `b`, a target, or the other record.
     {
       "ref": "UniqueNameB",
       "tags": { "sex": "f" },
-      "date": { "jd": 2443121.2359375, "utc": "1976-12-08T17:39:45Z", "unix": 218914785 },
+      "date": { "jd": 2443121.2359375 },
       "geo": { "lat": 44.8993, "lng": 12.39373, "alt": 0.0 },
       "engine": "jpl",
       "bodies": [

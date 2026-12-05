@@ -6,7 +6,6 @@ use astro_calc_core::{
     Ayanamsha, Body, BodyPos, BodyPosExt, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Karana, Perspective, Phenomena, Station, Tithi, named_stars,
     to_sidereal,
 };
-use axum::Json;
 use axum::extract::State;
 use chrono::SecondsFormat;
 use julian_day_converter::{julian_day_to_datetime, julian_day_to_unixtime};
@@ -16,6 +15,7 @@ use crate::AppState;
 use crate::error::ApiError;
 use crate::nakshatra::Nakshatra;
 use crate::params::{HouseChoice, Params, Q, perspective_key};
+use crate::reply::Json;
 
 type Reply = Result<Json<Value>, ApiError>;
 type App = State<Arc<AppState>>;
@@ -836,28 +836,32 @@ pub async fn stations(State(app): App, Q(q): Q) -> Reply {
 
 /// `/moon-phases`: the next `num` principal phases (default 4), or all those up to an end
 /// date. Topocentric if the perspective is on the Earth's surface; geocentric otherwise.
+///
+/// Each phase has its time, its number (1 new moon, 2 first quarter, 3 full moon, 4 last
+/// quarter) and `lng`, the Moon's ecliptic longitude at that moment from the same
+/// perspective: tropical, or sidereal when an ayanamsha is named in `aya`.
 pub async fn moon_phases(State(app): App, Q(q): Q) -> Reply {
     let jd = q.jd()?;
     let num = q.num.unwrap_or(4).clamp(1, 1_000) as usize;
     // Phases are about 7.4 days apart: this span always holds `num` of them.
     let end = q.jd_end(jd)?.unwrap_or_else(|| jd.add_days(num as f64 * 7.5 + 8.0));
     let topo = q.perspective()?.needs_location();
-    let mut phases = if topo { app.eph.moon_phases_topocentric(jd, end, q.require_geo()?)? } else { app.eph.moon_phases(jd, end)? };
+    let (ps, geo) = if topo { (Perspective::Topocentric, q.require_geo()?) } else { (Perspective::Geocentric, GeoPos::default()) };
+    let mut phases = if topo { app.eph.moon_phases_topocentric(jd, end, geo)? } else { app.eph.moon_phases(jd, end)? };
     if q.jd_end(jd)?.is_none() {
         phases.truncate(num);
     }
+    let (aya, ayanamsha) = longitude_ayanamsha(&app, &q, jd)?;
     let (elongation, speed) = app.eph.moon_elongation(jd)?.value;
-    let list: Vec<Value> = phases
-        .iter()
-        .map(|p| {
-            let mut v = moment(p.jd.value());
-            v["num"] = json!(p.phase.num());
-            v["phase"] = json!(format!("{:?}", p.phase));
-            v
-        })
-        .collect();
+    let mut list = Vec::with_capacity(phases.len());
+    for p in &phases {
+        let mut v = json!({ "jd": p.jd.value(), "num": p.phase.num() });
+        v["lng"] = json!(app.eph.calc_longitude(Body::Moon, p.jd, geo, ps, aya)?.value);
+        list.push(v);
+    }
     let response = json!({
         "ps": if topo { "topocentric" } else { "geocentric" },
+        "sidereal": aya.is_some(), "ayanamsha": ayanamsha,
         "elongation": elongation, "elongation_speed": speed, "waxing": elongation < 180.0, "phases": list,
     });
     Ok(Json(with_dates(response, jd, jd.value(), q.jd_end(jd)?.map(JdUt::value))))

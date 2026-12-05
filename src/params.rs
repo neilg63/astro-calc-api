@@ -105,6 +105,9 @@ pub struct Params {
     /// Rise/set: `1` for the Hindu rising preset (centre, no refraction, geocentric, no latitude).
     #[serde(default, deserialize_with = "flag")]
     pub hindu: Option<bool>,
+    /// How the times of the response are written: `jd` (the default), `iso`, `unix` or
+    /// `all`. Read by the layer that writes every answer out: see `reply`.
+    pub df: Option<String>,
     /// How many items to return, and how many before the date.
     pub num: Option<u32>,
     pub before: Option<u8>,

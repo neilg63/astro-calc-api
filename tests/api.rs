@@ -51,10 +51,16 @@ const JD: f64 = 2_450_094.975_694_444_5; // 1996-01-12T11:25:00 UTC
 #[tokio::test]
 async fn dates_offsets_and_locations() {
     let Some(s) = state() else { return };
-    let utc = ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su").await;
+    let utc = ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su&df=all").await;
     assert!((f(&utc["date"]["jd"]) - JD).abs() < 1e-8);
     assert_eq!(utc["date"]["utc"], "1996-01-12T11:25:00Z");
     assert_eq!(utc["date"]["unix"], 821_445_900);
+    // A date is a Julian Day unless `df` asks for another form, or for all of them.
+    let plain = ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su").await;
+    assert_eq!(plain["date"].as_object().unwrap().keys().collect::<Vec<_>>(), ["jd"]);
+    assert_eq!(ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su&df=iso").await["date"], serde_json::json!({ "utc": "1996-01-12T11:25:00Z" }));
+    assert_eq!(ok(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su&df=unix").await["date"], serde_json::json!({ "unix": 821_445_900 }));
+    assert_eq!(get(&s, "/positions?dt=1996-01-12T11:25:00&bodies=su&df=nope").await.0, StatusCode::BAD_REQUEST);
     // The same moment given as local time one hour east of Greenwich, three ways, and as a JD.
     for query in ["dt=1996-01-12T12:25:00&tzoh=1", "dt=1996-01-12T12:25:00&tzom=60", "dt=1996-01-12T12:25:00&tzos=3600", "jd=2450094.9756944445&tzoh=5"] {
         let v = ok(&s, &format!("/positions?{query}&bodies=su")).await;
@@ -64,8 +70,8 @@ async fn dates_offsets_and_locations() {
     let half = ok(&s, "/positions?dt=1996-01-12T17:25&tzoh=5.5&bodies=su").await;
     assert!((f(&half["date"]["jd"]) - (JD + 0.5 / 24.0)).abs() < 1e-8);
     // Partial date-times fill in from the left.
-    assert_eq!(ok(&s, "/ayanamsha?dt=1990-08-23T12&aya=lh").await["date"]["utc"], "1990-08-23T12:00:00Z");
-    assert_eq!(ok(&s, "/ayanamsha?dt=1990-08-23&aya=lh").await["date"]["utc"], "1990-08-23T00:00:00Z");
+    assert_eq!(ok(&s, "/ayanamsha?dt=1990-08-23T12&aya=lh&df=iso").await["date"]["utc"], "1990-08-23T12:00:00Z");
+    assert_eq!(ok(&s, "/ayanamsha?dt=1990-08-23&aya=lh&df=iso").await["date"]["utc"], "1990-08-23T00:00:00Z");
     // No date at all means now.
     let now = ok(&s, "/ayanamsha?aya=lh").await;
     assert!(f(&now["date"]["jd"]) > 2_460_000.0);
@@ -536,7 +542,7 @@ async fn chart_endpoints() {
         assert_eq!((f(&item["lng_speed"]), f(&item["ras_speed"]), f(&item["dist_speed"])), (0.0, 0.0, 0.0));
     }
     // The default bodies, seen from the centre of the Earth when no historic place is given.
-    let v = ok(&s, &format!("/transposed-positions?{q}&h_dt=1962-03-28T05:25:00")).await;
+    let v = ok(&s, &format!("/transposed-positions?{q}&h_dt=1962-03-28T05:25:00&df=iso")).await;
     let keys: Vec<_> = v["bodies"].as_array().unwrap().iter().map(|b| b["source"].as_str().unwrap()).collect();
     assert_eq!(keys, ["su", "mo", "me", "ve", "ma", "ju", "sa"]);
     assert!(v["ps"].as_str() == Some("geocentric") && v["historic_geo"].is_null() && v.get("points").is_none());
@@ -596,6 +602,48 @@ async fn events_and_series() {
     assert!((3..=5).contains(&month["phases"].as_array().unwrap().len()));
     let topo = ok(&s, &format!("/moon-phases?jd={JD}&num=1&ps=topo&loc=56.1,-3.6")).await;
     assert!((f(&topo["phases"][0]["jd"]) - f(&phases[0]["jd"])).abs() > 1e-4);
+    // Each phase has one time, its number and the Moon's longitude: no name, no other time.
+    let first = phases[0].as_object().unwrap();
+    assert_eq!(first.keys().map(String::as_str).collect::<Vec<_>>(), ["jd", "num", "lng"]);
+    let moon = s.eph.calc_longitude(Body::Moon, f(&phases[0]["jd"]), GeoPos::default(), Perspective::Geocentric, None).unwrap().value;
+    assert!((f(&phases[0]["lng"]) - moon).abs() < 1e-6);
+    // At the new moon the Moon is at the Sun's longitude; at the full moon, opposite it.
+    for phase in phases {
+        let sun = s.eph.calc_longitude(Body::Sun, f(&phase["jd"]), GeoPos::default(), Perspective::Geocentric, None).unwrap().value;
+        let apart = (f(&phase["lng"]) - sun).rem_euclid(360.0);
+        let want = (phase["num"].as_f64().unwrap() - 1.0) * 90.0;
+        assert!(((apart - want + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.01, "{phase}");
+    }
+    // `df` picks the form of the time.
+    let iso = ok(&s, &format!("/moon-phases?jd={JD}&num=1&df=iso")).await;
+    assert!(iso["phases"][0]["utc"].as_str().unwrap().ends_with('Z') && iso["phases"][0].get("jd").is_none());
+    let unix = ok(&s, &format!("/moon-phases?jd={JD}&num=1&df=unix")).await;
+    assert!(unix["phases"][0]["unix"].is_number() && unix["phases"][0].get("jd").is_none() && unix["phases"][0].get("utc").is_none());
+    assert_eq!(get(&s, &format!("/moon-phases?jd={JD}&df=nope")).await.0, StatusCode::BAD_REQUEST);
+    // The same choice applies wherever a response lists bare Julian Days.
+    for (path, list, field) in [
+        (format!("/timeline?jd={JD}&bodies=su&days=1&pd=2"), "/bodies/0/items/0", ""),
+        (format!("/ascendant-timeline?jd={JD}&loc=56.1,-3.6&days=1&pdays=0&pd=24"), "/ascendants/0", ""),
+        (format!("/nakshatras?jd={JD}&bodies=mo&num=3"), "/bodies/0/items/0", "start_"),
+        (format!("/nakshatra?jd={JD}&bodies=mo"), "/bodies/0", "end_"),
+        (format!("/dasha?jd={JD}"), "/periods/0", "start_"),
+    ] {
+        let plain = ok(&s, &path).await;
+        let jd = f(&plain.pointer(list).unwrap_or_else(|| panic!("{path}: no {list}"))[format!("{field}jd")]);
+        let iso = ok(&s, &format!("{path}&df=iso")).await;
+        let item = iso.pointer(list).unwrap();
+        assert!(item.get(format!("{field}jd")).is_none(), "{path}");
+        assert!(item[format!("{field}utc")].as_str().is_some_and(|t| t.ends_with('Z')), "{path}: {item}");
+        let unix = ok(&s, &format!("{path}&df=unix")).await;
+        let secs = unix.pointer(list).unwrap()[format!("{field}unix")].as_f64().unwrap_or_else(|| panic!("{path}: no unix time"));
+        assert!((secs - (jd - 2_440_587.5) * 86_400.0).abs() < 1.0, "{path}");
+        // The date of the request follows suit.
+        assert!(iso["date"].get("jd").is_none() && iso["date"]["utc"].is_string(), "{path}");
+        assert!(plain["date"]["jd"].is_number() && plain["date"].get("utc").is_none(), "{path}");
+    }
+    // With an ayanamsha the longitude is sidereal.
+    let sid = ok(&s, &format!("/moon-phases?jd={JD}&num=1&aya=true_citra")).await;
+    assert!((f(&sid["phases"][0]["lng"]) - (f(&phases[0]["lng"]) - f(&sid["ayanamsha"]["value"])).rem_euclid(360.0)).abs() < 2e-3);
 
     // Tithis: the list opens with the one in force and runs for a lunar month by default.
     let v = ok(&s, &format!("/tithis?jd={JD}")).await;
@@ -610,8 +658,9 @@ async fn events_and_series() {
     // The 1st and the 16th begin at the new and the full moon.
     let phases = ok(&s, &format!("/moon-phases?jd={JD}&days=31")).await;
     for phase in phases["phases"].as_array().unwrap() {
-        let same = tithis.iter().find(|t| t["phase"] == phase["phase"]);
-        match phase["phase"].as_str() {
+        let name = ["New", "FirstQuarter", "Full", "LastQuarter"][phase["num"].as_u64().unwrap() as usize - 1];
+        let same = tithis.iter().find(|t| t["phase"] == name);
+        match Some(name) {
             Some("New" | "Full") => assert!((f(&same.unwrap()["jd"]) - f(&phase["jd"])).abs() < 1e-6, "{phase}"),
             _ => assert!(same.is_none()),
         }
@@ -654,7 +703,7 @@ async fn events_and_series() {
     // The listing opens with the nakshatra in force and its true start, then counts on.
     let listing = ok(&s, &format!("/nakshatras?jd={JD}")).await;
     assert_eq!((listing["ayanamsha"]["key"].as_str(), listing["bodies"][0]["key"].as_str()), (Some("tc"), Some("mo")));
-    assert!(listing["date"]["utc"].is_string() && close(f(&listing["start_date"]["jd"]), JD) && listing["end_date"].is_null());
+    assert!(listing["date"]["jd"].is_number() && close(f(&listing["start_date"]["jd"]), JD) && listing["end_date"].is_null());
     let items = listing["bodies"][0]["items"].as_array().unwrap();
     assert_eq!(items.len(), 27);
     assert_eq!((&items[0]["num"], &items[0]["name"], &items[0]["lord"]), (&moon["num"], &moon["name"], &moon["lord"]));
@@ -689,7 +738,7 @@ async fn events_and_series() {
     assert_eq!(get(&s, &format!("/nakshatra?jd={JD}&bodies=as")).await.0, StatusCode::BAD_REQUEST);
 
     // A plain series: two samples a day for three days.
-    let v = ok(&s, &format!("/timeline?jd={JD}&bodies=su,mo&days=3&pd=2")).await;
+    let v = ok(&s, &format!("/timeline?jd={JD}&bodies=su,mo&days=3&pd=2&df=all")).await;
     assert_eq!((v["unit"].as_str(), v["bodies"].as_array().unwrap().len()), (Some("days"), 2));
     let moon = v["bodies"][1]["items"].as_array().unwrap();
     assert_eq!(moon.len(), 6);
@@ -834,7 +883,7 @@ async fn bulk_charts_echo_refs_and_tags() {
     records.push(serde_json::json!({ "ref": "BadDate", "lat": 0.0, "lng": 0.0, "dt": "not a date" }));
     records.push(serde_json::json!({ "ref": "TooEarly", "lat": 0.0, "lng": 0.0, "jd": 0.0 }));
     records.push(serde_json::json!({ "ref": "NoPlace", "dt": "1990-01-01T00:00:00Z" }));
-    let (status, all) = post(&s, "/bulk/charts?bodies=as,su,mo,ma", Value::Array(records.clone())).await;
+    let (status, all) = post(&s, "/bulk/charts?bodies=as,su,mo,ma&df=all", Value::Array(records.clone())).await;
     assert_eq!(status, StatusCode::OK, "{all}");
     assert_eq!(all["count"], 40);
     let errors: Vec<&str> = all["errors"].as_array().unwrap().iter().map(|e| e["ref"].as_str().unwrap()).collect();
@@ -854,7 +903,7 @@ async fn bulk_charts_echo_refs_and_tags() {
     }
     // Early years are read as dates. Whether this one can be calculated depends on the
     // planetary file installed: a long one covers it, the DE440 files do not.
-    let (status, early) = get(&s, "/longitude?body=su&dt=0900-07-06T09:24:37").await;
+    let (status, early) = get(&s, "/longitude?body=su&dt=0900-07-06T09:24:37&df=iso").await;
     if s.eph.date_range().is_some_and(|range| range.contains(2_049_964.89)) {
         assert_eq!(status, StatusCode::OK, "{early}");
         assert!(early["date"]["utc"].as_str().unwrap().starts_with("0900-07-06"), "{early}");

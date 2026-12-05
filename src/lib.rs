@@ -10,6 +10,7 @@ pub mod error;
 pub mod handlers;
 mod nakshatra;
 pub mod params;
+pub mod reply;
 pub mod sheet;
 mod greek_lots;
 mod sphuta;
@@ -97,5 +98,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/bulk/aspects/many-to-many/sheet", post(sheet::aspects_many_to_many))
         .layer(DefaultBodyLimit::max(bulk::MAX_BODY_BYTES))
         .fallback(handlers::not_found)
+        // Writes each answer out, its times in the form `df` asks for.
+        .layer(axum::middleware::from_fn(reply::format_times))
         .with_state(state)
 }
