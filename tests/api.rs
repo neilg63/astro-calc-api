@@ -476,6 +476,124 @@ async fn chart_endpoints() {
     assert_eq!((f(&v["rise"]["jd"]), v["ghati"].as_u64(), v["display"].as_str()), (day.rise_jd, Some(day.ghati() as u64), Some(day.to_ghati_string().as_str())));
 
     // Day by day: by default the day before the date and the 8 after it start.
+    // The path over the place as events, from 12 hours before the local day to 12 hours
+    // after it: 120 steps to a day, an event on each rising, setting and transit.
+    let v = ok(&s, &format!("/rise-set-events?{q}&bodies=su,mo")).await;
+    let day = ok(&s, &format!("/rise-set?{q}&bodies=su,mo")).await;
+    let (from, to) = (f(&v["start_date"]["jd"]), f(&v["end_date"]["jd"]));
+    assert!(v["num"] == 120 && close(to - from, 2.0) && close(f(&v["day_start"]["jd"]) - from, 0.5));
+    for (body, plain) in v["bodies"].as_array().unwrap().iter().zip(day["bodies"].as_array().unwrap()) {
+        let events = body["events"].as_array().unwrap();
+        assert!(events.windows(2).all(|w| f(&w[1]["jd"]) > f(&w[0]["jd"])));
+        let moon = body["key"] == "mo";
+        let keys = if moon { vec!["jd", "type", "progress", "alt", "azi", "lng", "lat", "phase", "phase_minutes"] } else { vec!["jd", "type", "progress", "alt", "azi", "lng", "lat"] };
+        assert!(events.iter().all(|e| e.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>() == keys), "{}", body["key"]);
+        // Each has its geocentric place in the zodiac.
+        let target = if moon { Body::Moon } else { Body::Sun };
+        let there = s.eph.calc_positions(&[target], f(&events[5]["jd"]), GeoPos::default(), astro_calc_core::CoordSystem::Ecliptic, Perspective::Geocentric).unwrap();
+        assert!((f(&events[5]["lng"]) - there[0].lng).abs() < 1e-6 && (f(&events[5]["lat"]) - there[0].lat).abs() < 1e-6);
+        let named: Vec<&Value> = events.iter().filter(|e| !e["type"].as_str().unwrap().ends_with("_progress")).collect();
+        // It opens and closes on an event, just outside the span; no other event is outside it.
+        let (first, last) = (events.first().unwrap(), events.last().unwrap());
+        assert!(named[0] == first && named[named.len() - 1] == last, "{}", body["key"]);
+        assert!(f(&first["jd"]) <= from && f(&last["jd"]) >= to);
+        assert!(f(&named[1]["jd"]) > from && f(&named[named.len() - 2]["jd"]) < to);
+        // Two days hold about eight events, in the order of the sky.
+        assert!((8..=11).contains(&named.len()), "{}: {}", body["key"], named.len());
+        for pair in named.windows(2) {
+            let order = ["mc", "set", "ic", "rise"];
+            let at = |e: &Value| order.iter().position(|k| e["type"] == *k).unwrap();
+            assert_eq!(at(pair[1]), (at(pair[0]) + 1) % 4, "{}", body["key"]);
+        }
+        // The day's own events are among them, each where it belongs in the sky.
+        for (name, check) in [("mc", 0), ("set", 1), ("rise", 2), ("ic", 3)] {
+            let event = named.iter().find(|e| e["type"] == name && (f(&e["jd"]) - f(&plain[name]["jd"])).abs() < 1e-6);
+            let event = event.unwrap_or_else(|| panic!("{} has no {name}", body["key"]));
+            let (alt, azi) = (f(&event["alt"]), f(&event["azi"]));
+            match check {
+                0 => assert!((azi - 180.0).abs() < 0.5 && (alt - f(&plain["max_alt"])).abs() < 0.3, "{event}"),
+                1 => assert!(alt.abs() < 1.5 && (180.0..360.0).contains(&azi), "{event}"),
+                2 => assert!(alt.abs() < 1.5 && (0.0..180.0).contains(&azi), "{event}"),
+                _ => assert!(azi.min(360.0 - azi) < 0.5, "{event}"),
+            }
+        }
+        // Steps count up within a period, from the event that opened it.
+        assert!(events.iter().all(|e| (e["progress"] == 0.0) == !e["type"].as_str().unwrap().ends_with("_progress")));
+        assert!(f(&events[1]["progress"]) > 0.0 && f(&events[1]["progress"]) < f(&events[2]["progress"]));
+        assert_eq!(events[1]["type"].as_str().unwrap(), format!("{}_progress", first["type"].as_str().unwrap()));
+        // The steps are close to even: about twelve minutes each.
+        assert!(events.windows(2).all(|w| (0.006..0.011).contains(&(f(&w[1]["jd"]) - f(&w[0]["jd"])))));
+    }
+    // With the Sun, the Moon has the phase in force and the minutes since it began.
+    let (sun, moon) = (v["bodies"][0]["events"].as_array().unwrap(), v["bodies"][1]["events"].as_array().unwrap());
+    for item in moon.iter().step_by(40) {
+        let at = f(&item["jd"]);
+        let apart = |body| s.eph.calc_longitude(body, at, GeoPos::default(), Perspective::Geocentric, None).unwrap().value;
+        let elongation = (apart(Body::Moon) - apart(Body::Sun)).rem_euclid(360.0);
+        assert_eq!(item["phase"].as_u64().unwrap(), (elongation / 90.0) as u64 + 1, "{item}");
+        // The Moon gains about 12.2° a day on the Sun, give or take its changing speed.
+        let since = f(&item["phase_minutes"]) / 1440.0;
+        assert!(since >= 0.0 && ((elongation % 90.0) / since - 12.2).abs() < 2.0, "{item}");
+    }
+    assert!(f(&moon[1]["phase_minutes"]) > f(&moon[0]["phase_minutes"]) || moon[1]["phase"] != moon[0]["phase"]);
+    assert!(sun[0].get("phase").is_none());
+    // Without the Sun the Moon has neither; `aya` makes the longitudes sidereal.
+    let alone = ok(&s, &format!("/rise-set-events?{q}&bodies=mo&aya=true_citra")).await;
+    let first = &alone["bodies"][0]["events"][0];
+    assert!(first.get("phase").is_none() && first.get("phase_minutes").is_none() && alone["sidereal"] == true);
+    let shift = (f(&moon[0]["lng"]) - f(&first["lng"])).rem_euclid(360.0);
+    assert!((shift - f(&alone["ayanamsha"]["value"])).abs() < 2e-3 && v["sidereal"] == false, "{shift}");
+
+    // A body that neither rises nor sets has only its transits; `num` and `df` apply.
+    let polar = ok(&s, &format!("/rise-set-events?jd={JD}&loc=78.2,15.6&bodies=su&num=24&df=iso")).await;
+    let events = polar["bodies"][0]["events"].as_array().unwrap();
+    let named: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).filter(|t| !t.ends_with("_progress")).collect();
+    assert!(named.len() >= 5 && named.iter().all(|t| *t == "mc" || *t == "ic") && named.windows(2).all(|w| w[0] != w[1]), "{named:?}");
+    assert!((48..=72).contains(&events.len()), "{}", events.len());
+    assert!(events[0]["utc"].as_str().unwrap().ends_with('Z') && events[0].get("jd").is_none());
+    assert!(polar["start_date"]["jd"].is_number() && polar["day_start"]["jd"].is_number());
+    assert_eq!(get(&s, &format!("/rise-set-events?{q}&num=1")).await.0, StatusCode::BAD_REQUEST);
+    // Ghatis: sixty even steps from each rising to the next, the other events among them.
+    assert!(v["interval"] == "even" && v["bodies"][0]["interval"] == "even");
+    let g = ok(&s, &format!("/rise-set-events?{q}&bodies=su&interval=ghati")).await;
+    assert!(g["interval"] == "ghati" && g["num"] == 60 && g["bodies"][0]["interval"] == "ghati");
+    let events = g["bodies"][0]["events"].as_array().unwrap();
+    let of = |name: &str| events.iter().filter(|e| e["type"] == name).collect::<Vec<_>>();
+    let (rises, steps) = (of("rise"), of("rise_progress"));
+    assert!(rises.len() >= 3 && steps.len() == (rises.len() - 1) * 59, "{} risings, {} steps", rises.len(), steps.len());
+    assert!(events.first().unwrap()["type"] == "rise" && events.last().unwrap()["type"] == "rise");
+    assert!((f(&rises[1]["jd"]) - f(&day["bodies"][0]["rise"]["jd"])).abs() < 1e-6 || (f(&rises[0]["jd"]) - f(&day["bodies"][0]["rise"]["jd"])).abs() < 1e-6);
+    let ghati = (f(&rises[1]["jd"]) - f(&rises[0]["jd"])) / 60.0;
+    let first_day: Vec<f64> = events.iter().filter(|e| e["type"].as_str().unwrap().starts_with("rise")).map(|e| f(&e["jd"])).take(61).collect();
+    assert!(first_day.windows(2).all(|w| (w[1] - w[0] - ghati).abs() < 1e-9) && (ghati - 1.0 / 60.0).abs() < 2e-5);
+    // Setting and the transits are events between the steps, each with its place in the day.
+    assert!(of("set_progress").is_empty() && of("mc_progress").is_empty());
+    let set = of("set")[0];
+    let since = events.iter().filter(|e| e["type"] == "rise" && f(&e["jd"]) < f(&set["jd"])).next_back().unwrap();
+    assert!((f(&set["progress"]) - (f(&set["jd"]) - f(&since["jd"])) / (ghati * 60.0)).abs() < 1e-3 && f(&set["progress"]) > 0.0);
+    assert!(events.windows(2).all(|w| f(&w[1]["jd"]) >= f(&w[0]["jd"])));
+    // Muhurtas: fifteen to the day and fifteen to the night, of different lengths.
+    let m = ok(&s, &format!("/rise-set-events?{q}&bodies=su&interval=muhurta")).await;
+    let events = m["bodies"][0]["events"].as_array().unwrap();
+    let dividers: Vec<&Value> = events.iter().filter(|e| e["type"] == "rise" || e["type"] == "set").collect();
+    for pair in dividers.windows(2) {
+        let between = events.iter().filter(|e| e["type"].as_str().unwrap().ends_with("_progress") && f(&e["jd"]) > f(&pair[0]["jd"]) && f(&e["jd"]) < f(&pair[1]["jd"]));
+        let within: Vec<&Value> = between.collect();
+        assert_eq!(within.len(), 14, "{}", pair[0]);
+        assert!(within.iter().all(|e| e["type"].as_str().unwrap() == format!("{}_progress", pair[0]["type"].as_str().unwrap())));
+        let muhurta = (f(&pair[1]["jd"]) - f(&pair[0]["jd"])) / 15.0;
+        assert!((f(&within[0]["jd"]) - f(&pair[0]["jd"]) - muhurta).abs() < 1e-9);
+    }
+    assert!(dividers.len() >= 5 && dividers.windows(2).all(|w| w[0]["type"] != w[1]["type"]));
+    // `num` cuts each finer, in whole multiples; a body that does not rise falls back to even steps.
+    let fine = ok(&s, &format!("/rise-set-events?{q}&bodies=su&interval=ghati&num=120")).await;
+    assert_eq!(fine["bodies"][0]["events"].as_array().unwrap().iter().filter(|e| e["type"] == "rise_progress").count(), (rises.len() - 1) * 119);
+    assert_eq!(get(&s, &format!("/rise-set-events?{q}&interval=ghati&num=100")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get(&s, &format!("/rise-set-events?{q}&interval=nope")).await.0, StatusCode::BAD_REQUEST);
+    let polar = ok(&s, &format!("/rise-set-events?jd={JD}&loc=78.2,15.6&bodies=su&interval=ghati")).await;
+    assert!(polar["interval"] == "ghati" && polar["bodies"][0]["interval"] == "even");
+    assert!(polar["bodies"][0]["events"].as_array().unwrap().len() > 200);
+
     let v = ok(&s, &format!("/rise-sets?{q}")).await;
     assert_eq!((f(&v["days"]), f(&v["pdays"])), (8.0, 1.0));
     let keys: Vec<_> = v["bodies"].as_array().unwrap().iter().map(|b| b["key"].as_str().unwrap()).collect();

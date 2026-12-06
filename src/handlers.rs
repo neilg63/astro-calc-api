@@ -178,7 +178,7 @@ pub async fn index(State(app): App) -> Json<Value> {
         "station_table": app.stations.is_some(),
         "endpoints": [
             "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/extended-pheno", "/timeline", "/ascendant", "/ascendant-timeline", "/angles", "/houses",
-            "/ayanamsha", "/rise-set", "/rise-sets", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/sphutas", "/greek-lots", "/pheno", "/aspects"
+            "/ayanamsha", "/rise-set", "/rise-sets", "/rise-set-events", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/sphutas", "/greek-lots", "/pheno", "/aspects"
         ],
     }))
 }
@@ -636,6 +636,113 @@ pub async fn rise_set(State(app): App, Q(q): Q) -> Reply {
         }));
     }
     Ok(Json(json!({ "date": moment(jd.value()), "geo": geo_json(geo), "options": rise_set_json(&opts), "bodies": list })))
+}
+
+/// The most steps to a day `/rise-set-events` may be asked for.
+const MAX_DAY_STEPS: u32 = 1_440;
+/// How far either side of the local day `/rise-set-events` reaches, in days.
+const EVENTS_MARGIN: f64 = 0.5;
+
+/// `/rise-set-events`: each body's path over the place as a run of events, from about 12
+/// hours before the local day of the date to about 12 hours after it: 48 hours or so.
+///
+/// The events are the body's risings, settings and meridian transits (`rise`, `set`, `mc`,
+/// `ic`). The run opens with the last of them at or before the start of that span and
+/// closes with the first at or after its end, so every period between two events is whole.
+/// Between them come steps, `num` to a day (default 120, one every 12 minutes), shared
+/// among the periods by their lengths so that an event falls exactly on each of its times.
+/// Where a body neither rises nor sets there are only `mc` and `ic`.
+///
+/// `interval` spaces the steps another way. `ghati` cuts each day from one rising to the
+/// next into sixtieths, and `muhurta` cuts the time from rising to setting into fifteenths
+/// and the time from setting to rising likewise; `num` (default 60 and 30) must then be a
+/// multiple of that count, to cut each finer. The steps count from the rising (and the
+/// setting), and the other events keep their places among them, each with how far through
+/// that period it falls as its `progress`. A body that does not rise has neither: its
+/// steps are `even`, as its own `interval` says.
+///
+/// Each item has the
+/// time, `type` (the event, or `<event>_progress` for a step after it), `progress` (how far
+/// through the period, 0 at the event), `alt` (the geometric altitude) and `azi` (the
+/// azimuth from north through east), both as seen from the place, and `lng` and `lat`, the
+/// geocentric ecliptic position: tropical, or sidereal when an ayanamsha is named in `aya`.
+/// When the Sun and the Moon are both asked for, the Moon's items also have `phase` (1 from
+/// the new moon to 4 from the last quarter) and `phase_minutes`, the minutes since that
+/// phase began.
+pub async fn rise_set_events(State(app): App, Q(q): Q) -> Reply {
+    use crate::transit_events::{Interval, Kind, path};
+    use astro_calc_core::TransitEvent;
+    let (jd, geo, opts) = (q.jd()?, q.require_geo()?, q.rise_set_options()?);
+    let bodies = q.bodies(&[Body::Sun, Body::Moon])?;
+    let interval = Interval::parse(q.interval.as_deref()).ok_or_else(|| ApiError::bad("unknown interval (use even, ghati or muhurta)"))?;
+    let num = q.num.unwrap_or(interval.default_steps());
+    if !(2..=MAX_DAY_STEPS).contains(&num) {
+        return Err(ApiError::bad(format!("num must be from 2 to {MAX_DAY_STEPS}")));
+    }
+    if interval != Interval::Even && num % interval.default_steps() != 0 {
+        return Err(ApiError::bad(format!("with interval={} num must be a multiple of {}", interval.key(), interval.default_steps())));
+    }
+    let day_start = astro_calc_core::local_day_start(jd.value(), geo.lng);
+    let (from, to) = (day_start - EVENTS_MARGIN, day_start + 1.0 + EVENTS_MARGIN);
+    let (aya, ayanamsha) = longitude_ayanamsha(&app, &q, jd)?;
+    // The Moon's phases, from the one in force before any step to the end: only with the Sun.
+    let phases = if bodies.contains(&Body::Sun) && bodies.contains(&Body::Moon) { app.eph.moon_phases(from - 10.0, to + 1.5)? } else { Vec::new() };
+    let worker = app.clone();
+    let list = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, ApiError> {
+        let mut list = Vec::with_capacity(bodies.len());
+        for body in bodies {
+            // Every event from well before the span to well after it: far enough to hold
+            // the rising before the span and the one after it.
+            let (first, last) = (from - 1.25, to + 1.25);
+            let mut found = Vec::new();
+            for (kind, event) in [(Kind::Mc, TransitEvent::Mc), (Kind::Set, TransitEvent::Set), (Kind::Ic, TransitEvent::Ic), (Kind::Rise, TransitEvent::Rise)] {
+                let mut after = first;
+                while let Some(at) = worker.eph.next_transit(body, after, geo, event, opts, last - after)?.value.map(JdUt::value) {
+                    if at > last {
+                        break;
+                    }
+                    found.push((kind, at));
+                    // The same event is not due again for hours.
+                    after = at + 0.05;
+                }
+            }
+            found.sort_by(|a, b| a.1.total_cmp(&b.1));
+            // A body that does not rise here has no ghatis or muhurtas: its steps are even.
+            let (mut used, mut steps) = (interval, path(&found, interval, from, to, num as usize));
+            if steps.is_empty() && interval != Interval::Even {
+                (used, steps) = (Interval::Even, path(&found, Interval::Even, from, to, Interval::Even.default_steps() as usize));
+            }
+            let mut events = Vec::with_capacity(steps.len());
+            for step in steps {
+                let pos = worker.eph.calc_positions(&[body], step.jd, geo, CoordSystem::Horizontal, Perspective::Topocentric)?;
+                let pos = pos.first().ok_or_else(|| ApiError::bad(format!("{body} has no place in the sky from here")))?;
+                let zodiac = worker.eph.calc_positions(&[body], step.jd, GeoPos::default(), CoordSystem::Ecliptic, Perspective::Geocentric)?;
+                let lat = zodiac.first().map(|p| p.lat);
+                let lng = worker.eph.calc_longitude(body, step.jd, GeoPos::default(), Perspective::Geocentric, aya)?.value;
+                let mut item = json!({
+                    "jd": step.jd, "type": if step.event { step.kind.key() } else { step.kind.step_key() }, "progress": step.progress,
+                    // The core counts azimuth from the south westwards.
+                    "alt": pos.lat, "azi": (pos.lng + 180.0).rem_euclid(360.0), "lng": lng, "lat": lat,
+                });
+                if body == Body::Moon {
+                    if let Some(latest) = phases.iter().rfind(|p| p.jd.value() <= step.jd) {
+                        item["phase"] = json!(latest.phase.num());
+                        item["phase_minutes"] = json!(((step.jd - latest.jd.value()) * 1440.0 * 100.0).round() / 100.0);
+                    }
+                }
+                events.push(item);
+            }
+            list.push(json!({ "key": body.to_string(), "interval": used.key(), "events": events }));
+        }
+        Ok(list)
+    })
+    .await
+    .map_err(|e| ApiError { status: axum::http::StatusCode::INTERNAL_SERVER_ERROR, message: e.to_string() })??;
+    let response = json!({
+        "geo": geo_json(geo), "options": rise_set_json(&opts), "sidereal": aya.is_some(), "ayanamsha": ayanamsha,
+        "day_start": moment(day_start), "interval": interval.key(), "num": num, "bodies": list,
+    });
+    Ok(Json(with_dates(response, jd, from, Some(to))))
 }
 
 /// Most local days (bodies × days) one `/rise-sets` request may ask for.

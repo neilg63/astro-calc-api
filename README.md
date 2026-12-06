@@ -257,6 +257,7 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/ayanamsha` | Ayanamsha values | `aya` |
 | `/rise-set` | Rise, set and meridian transits for the local day | place, `bodies`, rise/set options |
 | `/rise-sets` | The same, with lowest and highest altitude, day by day | place, `bodies`, `days`, `pdays`, rise/set options |
+| `/rise-set-events` | Each body's path over the place for the local day and 12 hours either side, as events with altitude and azimuth | place, `bodies`, `num`, `interval`, rise/set options |
 | `/transposed-positions` | Each body's place at a historic moment, carried into the sky of the date, in all three coordinate systems | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps` |
 | `/transposed-transits` | Rise, set and meridian transits of those transposed places, day by day | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps`, `days`, `pdays`, rise/set options |
 | `/stations` | Current speed and retrograde stations | `bodies`, `num`, `before`, or a range |
@@ -287,6 +288,54 @@ e.g. the next `num` tithis.
 Each phase of `/moon-phases` has its time, `phase` (1 new moon, 2 first quarter, 3 full
 moon, 4 last quarter) and `lng`, the Moon's ecliptic longitude at that moment: tropical, or
 sidereal when `aya` names an ayanamsha.
+
+`/rise-set-events` gives each body's path over a place as a list of `events`, for drawing or
+animating it. It covers the local day of the date with about 12 hours either side, 48 hours
+or so: `start_date` and `end_date` are the ends of that span and `day_start` the start of
+the day. The events are the body's risings, settings and meridian transits. The list opens
+with the last of them at or before the start of the span and closes with the first at or
+after its end, so each period between two events is whole. Between them come steps, `num`
+to a day (default 120, one every 12 minutes; from 2 to 1440), shared among the periods by
+their lengths so that the steps are close to even and one falls exactly on each event.
+
+| Field | Meaning |
+|---|---|
+| `jd` | The moment, or as `df` asks |
+| `type` | `mc`, `set`, `ic` or `rise` for the event itself; `mc_progress`, `set_progress`, `ic_progress` or `rise_progress` for a step after it |
+| `progress` | How far through the period that event opened, from 0 at the event to just short of 1 |
+| `alt` | Geometric altitude in degrees, as seen from the place: no refraction is added, so at a rising or setting it is a little below 0 |
+| `azi` | Azimuth in degrees from north through east, as seen from the place |
+| `lng`, `lat` | Geocentric ecliptic longitude and latitude: tropical, or sidereal when `aya` names an ayanamsha |
+| `phase` | The Moon only, and only when the Sun is among the bodies too: the phase in force, 1 from the new moon, 2 from the first quarter, 3 from the full moon, 4 from the last quarter |
+| `phase_minutes` | With `phase`: the minutes since that phase began |
+
+Where a body neither rises nor sets there are only `mc` and `ic`.
+
+`interval` chooses how the steps are spaced:
+
+| `interval` | Steps | `num` |
+|---|---|---|
+| `even` (default) | As near even in time as the events allow, one on every event | Steps to a day: 120 by default |
+| `ghati` | Sixtieths of each day from one rising to the next, about 24 minutes | 60, or a multiple of 60 to cut each ghati finer |
+| `muhurta` | Fifteenths of the time from rising to setting, and of the time from setting to rising: unequal unless day and night are | 30, or a multiple of 30 |
+
+With `ghati` the list runs from the rising before the span to the one after it, and every
+step is a `rise_progress`, its `progress` the fraction of the day gone since that rising:
+ghatis ÷ 60. With `muhurta` the steps are `rise_progress` by day and `set_progress` by night.
+The other events (`mc`, `ic`, and with `ghati` the `set`) fall between steps and stay in the
+list at their own times, each with how far through that period it falls as its `progress`.
+A body that does not rise and set in the span has no ghatis or muhurtas: its steps are
+even, and its own `interval` says so. The same applies to the Moon and the planets, whose
+"days" run from their own risings. The
+rise/set options decide when `rise` and `set` fall, as in `/rise-set`.
+
+```json
+{ "key": "su", "events": [
+  { "jd": 2457190.6241392, "type": "mc", "progress": 0.0, "alt": 78.67, "azi": 180.0, "lng": 85.34, "lat": 0.0 },
+  { "jd": 2457190.6325217, "type": "mc_progress", "progress": 0.0278, "alt": 78.37, "azi": 193.9, "lng": 85.35, "lat": 0.0 },
+  { "jd": 2457190.9259150, "type": "set", "progress": 0.0, "alt": -0.87, "azi": 299.5, "lng": 85.63, "lat": 0.0 }
+] }
+```
 
 **Time format.** The dates that head a response (`date`, `start_date`, `end_date` and the
 like) are always whole date objects: `{ "jd": …, "utc": …, "unix": … }`. In listings each

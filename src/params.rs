@@ -136,6 +136,8 @@ pub struct Params {
     /// `/tithis`: `1` to list the karanas (half tithis) instead of the tithis.
     #[serde(default, deserialize_with = "flag")]
     pub karanas: Option<bool>,
+    /// How `/rise-set-events` spaces its steps: `even`, `ghati` or `muhurta`.
+    pub interval: Option<String>,
     /// Older name for `ps=topo`.
     #[serde(default, deserialize_with = "flag")]
     pub topo: Option<bool>,

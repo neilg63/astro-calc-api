@@ -13,6 +13,7 @@ pub mod params;
 pub mod reply;
 pub mod sheet;
 mod greek_lots;
+mod transit_events;
 mod sphuta;
 
 use std::path::Path;
@@ -73,6 +74,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/ayanamsha", get(handlers::ayanamsha))
         .route("/rise-set", get(handlers::rise_set))
         .route("/rise-sets", get(handlers::rise_sets))
+        .route("/rise-set-events", get(handlers::rise_set_events))
         .route("/transposed-positions", get(handlers::transposed_positions))
         .route("/transposed-transits", get(handlers::transposed_transits))
         .route("/stations", get(handlers::stations))
