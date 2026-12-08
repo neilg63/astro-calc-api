@@ -919,11 +919,11 @@ async fn events_and_series() {
     assert!((lng(0) - lng(3)).abs() < 1e-5 && (lng(4) - lng(1)).abs() < 1e-5);
     let items = mercury["items"].as_array().unwrap();
     let state = |day: usize| (items[day * 4]["retrograde"].as_bool(), items[day * 4]["station"]["last"].as_str(), items[day * 4]["station"]["shadow"].as_str());
-    assert_eq!(state(0), (Some(false), Some("peak"), None));
+    assert_eq!(state(0), (Some(false), Some("peak"), Some("none")));
     assert_eq!(state(20), (Some(false), Some("peak"), Some("pre")));
-    assert_eq!(state(30), (Some(true), Some("retro-start"), None));
+    assert_eq!(state(30), (Some(true), Some("retro-start"), Some("none")));
     assert_eq!(state(50), (Some(false), Some("retro-end"), Some("post")));
-    assert_eq!(state(65), (Some(false), Some("retro-end"), None));
+    assert_eq!(state(65), (Some(false), Some("retro-end"), Some("none")));
     assert!((f(&items[80]["station"]["days_until"]) - (events[1].1 - 20.0)).abs() < 1e-6);
     // The phenomena are interpolated, and close to those worked out for the moment itself.
     for n in [3, 101, 149, 151, 277] {
@@ -938,6 +938,11 @@ async fn events_and_series() {
     // The Sun has phenomena but no stations; without the options an item has neither.
     let sun = &v["bodies"][1];
     assert!(sun.get("stations").is_none() && sun["items"][0].get("station").is_none() && sun["items"][0]["pheno"]["diameter"].is_number());
+    let both = ok(&s, &format!("/timeline?jd={start}&bodies=su,mo,ea,ra&days=2&stations=1")).await;
+    for body in both["bodies"].as_array().unwrap() {
+        let item = &body["items"][0];
+        assert!(body.get("stations").is_none() && item.get("station").is_none() && item.get("retrograde").is_none(), "{body}");
+    }
     let plain = ok(&s, &format!("/timeline?jd={start}&bodies=me&days=2")).await;
     assert!(plain["bodies"][0].get("stations").is_none() && plain["bodies"][0]["items"][0].get("pheno").is_none());
     // In a combined view they go with the Earth's block; from the Sun alone there are none.

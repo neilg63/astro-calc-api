@@ -289,11 +289,13 @@ key, where they go in the block for the Earth):
   fell, the `next` one and the `days_until` it, and the `shadow` the moment lies in, which
   is `pre` from the day the body first reaches the degree it will later turn direct at
   until it turns retrograde, `post` from the day it turns direct until it regains the
-  degree it turned back at, and `null` otherwise. The body also gets a `stations` list
+  degree it turned back at, and `none` otherwise, which includes the retrograde itself. The body also gets a `stations` list
   beside its `items`: the stations within the span as in `/stations`, each with its `lng`,
   and with two more types, `shadow-start` and `shadow-end`. A retrograde whose shadow
   touches the span is listed whole, so some of its events may fall outside the span.
-  Bodies that never station (the Sun, the Moon, the lunar points) are left as they are.
+  Bodies that never station (the Sun, the Moon, the lunar points) are left as they are:
+  no `retrograde`, `station` or `stations`. Nothing in these is ever `null`; a field that
+  does not apply is left out.
 - `pheno=1` adds a `pheno` object to every item of a body that has phenomena:
   `illuminated`, `elongation`, `diameter` and `magnitude`. Here `elongation` is signed:
   positive east of the Sun (an evening object), negative west of it. The phenomena are

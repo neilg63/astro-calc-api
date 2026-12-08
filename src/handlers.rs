@@ -479,7 +479,8 @@ pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
             .zip(&steps)
             .map(|(body, step)| {
                 let seen = *body != Body::Earth;
-                let stations = if with_stations && seen && motion::has_stations(*body) { Some(Motion::find(&worker, *body, start, end)?) } else { None };
+                // A body with no stations to find, or none found, is left as it is.
+                let stations = if with_stations && seen && motion::has_stations(*body) { Some(Motion::find(&worker, *body, start, end)?).filter(|m| !m.is_empty()) } else { None };
                 let pheno = if with_pheno && seen { PhenoTrack::find(&worker, *body, start, end, *step)? } else { None };
                 Ok((stations, pheno))
             })
@@ -493,7 +494,9 @@ pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
     let extend = |n: usize, at: f64, into: &mut Value| {
         let (stations, pheno) = &extras[n];
         if let Some(motion) = stations {
-            into["retrograde"] = json!(motion.retrograde(at));
+            if let Some(retrograde) = motion.retrograde(at) {
+                into["retrograde"] = json!(retrograde);
+            }
             into["station"] = motion.state(at);
         }
         if let Some(track) = pheno {

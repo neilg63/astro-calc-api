@@ -138,7 +138,7 @@ impl Motion {
 
     /// Where `jd` falls among the stations: the last one and the days since, the next one
     /// and the days until, and the shadow it lies in: `pre` before a retrograde, `post`
-    /// after one, or `null`.
+    /// after one, or `none`. A side with no station found is left out.
     pub fn state(&self, jd: f64) -> Value {
         let last = self.events.iter().filter(|e| e.station).take_while(|e| e.jd <= jd).last();
         let next = self.events.iter().filter(|e| e.station).find(|e| e.jd > jd);
@@ -151,11 +151,22 @@ impl Motion {
                 None
             }
         });
-        json!({
-            "last": last.map(|e| e.kind), "days_ago": last.map(|e| jd - e.jd),
-            "next": next.map(|e| e.kind), "days_until": next.map(|e| e.jd - jd),
-            "shadow": shadow,
-        })
+        let mut v = json!({});
+        if let Some(e) = last {
+            v["last"] = json!(e.kind);
+            v["days_ago"] = json!(jd - e.jd);
+        }
+        if let Some(e) = next {
+            v["next"] = json!(e.kind);
+            v["days_until"] = json!(e.jd - jd);
+        }
+        v["shadow"] = json!(shadow.unwrap_or("none"));
+        v
+    }
+
+    /// Whether no station was found at all, so that there is nothing to say of the body.
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
     }
 }
 
