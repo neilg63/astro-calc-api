@@ -1,0 +1,2991 @@
+openapi: 3.0.3
+info:
+  title: AstroCalc API
+  version: 0.1.0
+  description: |
+    Astronomical and astrological calculations over HTTP, built on `astro-calc-core`.
+
+    Most endpoints are a `GET` that answers for one moment (`dt` or `jd`, now by default),
+    optionally at one place, and returns JSON. The bulk endpoints are `POST`s that take many
+    records as JSON or as a spreadsheet. Every parameter is an optional query-string value
+    unless an endpoint says otherwise; each endpoint uses the ones that apply.
+
+    **Units.** Angles are in degrees, speeds in degrees per day, distances in AU and times
+    in Julian Days (UT) unless `df` asks for another form.
+
+    **Times in responses.** The dates that head a response (`date`, `start_date`,
+    `end_date` and the like) are always whole date objects with `jd`, `utc` and `unix`.
+    Within listings each time is given in one form, chosen by `df`: a date object keeps one
+    key, and a time given alone as `jd`, `start_jd` or `end_jd` is renamed to `utc`,
+    `start_utc`, `end_utc` or `unix`, `start_unix`, `end_unix`. The schemas below show the
+    default, `df=jd`.
+
+    **Switches.** On/off parameters take `1`, `true` or `on` and `0`, `false` or `off`, in
+    any letter case. Any other value is ignored, so the default applies.
+
+    **Errors.** An error is JSON with `valid: false` and an `error` message: status 400 for
+    a bad parameter, 422 for a date outside the ephemeris files, 404 for an unknown path.
+  license:
+    name: MIT OR Apache-2.0
+servers:
+  - url: https://astrocalc.multifaceted.info
+    description: Demo server
+  - url: http://127.0.0.1:8087
+    description: Local development
+tags:
+  - name: Reference
+    description: What the service offers
+  - name: Positions
+    description: Longitudes and positions of bodies at one moment or over a series of times
+  - name: Angles and houses
+  - name: Rise and set
+  - name: Motion and phases
+    description: Stations, lunar phases, phenomena and aspects
+  - name: Indian astrology
+  - name: Hellenistic astrology
+  - name: Bulk
+    description: Charts and aspect searches over many records, from JSON
+  - name: Bulk from spreadsheets
+    description: The same, with a spreadsheet as the source
+
+paths:
+  /:
+    get:
+      tags: [Reference]
+      summary: Service information and the ephemeris date range
+      operationId: getIndex
+      responses:
+        '200':
+          description: The service's name and version, the dates it can calculate for and its endpoints
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string, example: astro-calc-api }
+                  version: { type: string, example: 0.1.0 }
+                  ephemeris_range:
+                    type: object
+                    properties:
+                      from: { $ref: '#/components/schemas/Moment' }
+                      to: { $ref: '#/components/schemas/Moment' }
+                  station_table:
+                    type: boolean
+                    description: Whether a pre-computed station table is loaded
+                  endpoints:
+                    type: array
+                    items: { type: string }
+
+  /bodies:
+    get:
+      tags: [Reference]
+      summary: Body keys and whether each is available
+      operationId: getBodies
+      responses:
+        '200':
+          description: Every body the service knows, and how stars are named
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bodies:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string, example: su }
+                        name: { type: string, example: Sun }
+                        available:
+                          type: boolean
+                          description: Whether the ephemeris files loaded can place it
+                  stars:
+                    type: string
+                    description: A note on how to ask for a star (`hip:NUMBER`)
+
+  /stars:
+    get:
+      tags: [Reference]
+      summary: The built-in named stars
+      operationId: getStars
+      responses:
+        '200':
+          description: The 410 named stars
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stars:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string, example: 'hip:677' }
+                        name: { type: string, example: Alpheratz }
+                        hip: { type: integer, description: Hipparcos catalogue number }
+                        magnitude: { type: number }
+
+  /longitude:
+    get:
+      tags: [Positions]
+      summary: One body's ecliptic longitude only
+      description: |
+        Returns nothing but the longitude, at about half the cost of a full position. Naming
+        an ayanamsha in `aya` makes it sidereal directly; `sid` is not needed.
+      operationId: getLongitude
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/body'
+        - $ref: '#/components/parameters/ps'
+        - $ref: '#/components/parameters/aya'
+      responses:
+        '200':
+          description: The longitude
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  ps: { $ref: '#/components/schemas/PerspectiveName' }
+                  sidereal: { type: boolean }
+                  ayanamsha: { $ref: '#/components/schemas/AyanamshaOrNull' }
+                  key: { type: string, example: ma }
+                  lng: { type: number }
+                  engine: { $ref: '#/components/schemas/Engine' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /longitudes:
+    get:
+      tags: [Positions]
+      summary: Several bodies' ecliptic longitudes
+      description: The ascendant (`as`) is included when a place is given.
+      operationId: getLongitudes
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/ps'
+        - $ref: '#/components/parameters/aya'
+      responses:
+        '200':
+          description: The longitudes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  ps: { $ref: '#/components/schemas/PerspectiveName' }
+                  sidereal: { type: boolean }
+                  ayanamsha: { $ref: '#/components/schemas/AyanamshaOrNull' }
+                  longitudes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        lng: { type: number }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /position:
+    get:
+      tags: [Positions]
+      summary: One body's position
+      operationId: getPosition
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/body'
+        - $ref: '#/components/parameters/cs'
+        - $ref: '#/components/parameters/psCombined'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      responses:
+        '200':
+          description: The position, under `body`
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PositionsHeader'
+                  - type: object
+                    properties:
+                      body: { $ref: '#/components/schemas/BodyPosition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /positions:
+    get:
+      tags: [Positions]
+      summary: Several bodies' positions
+      description: |
+        The two angles of a position are named after the coordinate system: `lng` and `lat`
+        (ecliptic), `ras` and `dcl` (equatorial), `azi` and `alt` (horizontal), each with a
+        `_speed`. In topocentric mode, which is the default whenever a place is given, the
+        response adds `points`, the chart angles of the moment and place.
+      operationId: getPositions
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/cs'
+        - $ref: '#/components/parameters/psCombined'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      responses:
+        '200':
+          description: The positions, under `bodies`
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PositionsHeader'
+                  - type: object
+                    properties:
+                      bodies:
+                        type: array
+                        items: { $ref: '#/components/schemas/BodyPosition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /extended-position:
+    get:
+      tags: [Positions]
+      summary: One body in all three coordinate systems
+      description: The same as `/position` with `cs=all`. An observer on the Earth needs a place, because the horizon is included.
+      operationId: getExtendedPosition
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/body'
+        - $ref: '#/components/parameters/psCombined'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+        - $ref: '#/components/parameters/phenoExtended'
+      responses:
+        '200':
+          description: The position, under `body`
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PositionsHeader'
+                  - type: object
+                    properties:
+                      body: { $ref: '#/components/schemas/ExtendedPosition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /extended-positions:
+    get:
+      tags: [Positions]
+      summary: Several bodies in all three coordinate systems
+      description: |
+        The same as `/positions` with `cs=all`. From a centre other than the Earth there is
+        no horizon: no place is needed, and `azi`, `alt` and their speeds are `null`.
+      operationId: getExtendedPositions
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/psCombined'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+        - $ref: '#/components/parameters/phenoExtended'
+      responses:
+        '200':
+          description: The positions, under `bodies`
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PositionsHeader'
+                  - type: object
+                    properties:
+                      bodies:
+                        type: array
+                        items: { $ref: '#/components/schemas/ExtendedPosition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /extended-pheno:
+    get:
+      tags: [Positions]
+      summary: Extended positions with each body's phenomena
+      description: |
+        `/extended-positions` with each body's phenomena nested under `pheno`. It is left out
+        for a body with no phenomena (a lunar node, for example) and for any body seen from
+        anywhere but the Earth.
+      operationId: getExtendedPheno
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/psCombined'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      responses:
+        '200':
+          description: The positions with phenomena
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PositionsHeader'
+                  - type: object
+                    properties:
+                      bodies:
+                        type: array
+                        items: { $ref: '#/components/schemas/ExtendedPosition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /timeline:
+    get:
+      tags: [Positions]
+      summary: Positions over a series of times
+      description: |
+        Samples positions `pd` times a day over a span given in `days` or in `years`
+        (shorthand for that many years of 365.24219 days, rounded up to a whole day). One of
+        the two is required. At most 200,000 samples (bodies × times × perspectives) per
+        request. `cs=all` is not available here.
+
+        Two options add to a timeline seen from the Earth (`ps=geo`, `ps=topo` or a combined
+        key, where they go in the block for the Earth):
+
+        - `stations=1` places every sample of a planet or minor body among its stations
+          (`retrograde` and `station`) and lists the events beside `items`, as `stations`. A
+          retrograde whose shadow touches the span is listed whole, so some of its events
+          may fall outside the span. Bodies that never station are left as they are, and no
+          field of these is ever `null`: one that does not apply is left out.
+        - `pheno=1` adds `pheno` to every item of a body that has phenomena. The values are
+          geocentric, worked out at a coarser step and interpolated; they agree with `/pheno`
+          to about 0.001° in elongation, a millionth in the illuminated fraction and 0.02 in
+          magnitude.
+
+        `/progress` is a former name for this endpoint and still works.
+      operationId: getTimeline
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/days'
+        - $ref: '#/components/parameters/years'
+        - $ref: '#/components/parameters/pd'
+        - name: cs
+          in: query
+          description: Coordinate system. `all` is not available in a timeline.
+          schema: { type: string, enum: [ecliptic, ecl, '0', equatorial, equ, '1', horizontal, hor, '2'], default: ecliptic }
+        - $ref: '#/components/parameters/psCombined'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+        - name: stations
+          in: query
+          description: Switch. Places each sample among the body's stations and lists them, with the shadows of each retrograde.
+          schema: { $ref: '#/components/schemas/Switch' }
+        - name: pheno
+          in: query
+          description: Switch. Adds interpolated phenomena to each sample.
+          schema: { $ref: '#/components/schemas/Switch' }
+        - name: pheno_pd
+          in: query
+          description: How many times a day the phenomena are worked out before they are interpolated. Default 1; 4 for Mercury and 8 for the Moon. Never more often than the samples.
+          schema: { type: number, exclusiveMinimum: true, minimum: 0 }
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each body's samples
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      geo: { $ref: '#/components/schemas/Geo' }
+                      cs: { type: string, enum: [ecliptic, equatorial, horizontal] }
+                      ps:
+                        type: string
+                        description: The perspective's name, or the combined key
+                      span: { type: number, description: Length of the series in days }
+                      unit: { type: string, enum: [days] }
+                      per_unit: { type: number, description: Samples per day }
+                      sidereal: { type: boolean }
+                      ayanamshas:
+                        type: array
+                        items: { $ref: '#/components/schemas/Ayanamsha' }
+                      bodies:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            items:
+                              type: array
+                              items: { $ref: '#/components/schemas/TimelineItem' }
+                            stations:
+                              type: array
+                              description: Only with `stations=1`, for a body that has stations
+                              items: { $ref: '#/components/schemas/MotionEvent' }
+              example:
+                geo: { lat: 0.0, lng: 0.0, alt: 0.0 }
+                cs: ecliptic
+                ps: geocentric
+                span: 70.0
+                unit: days
+                per_unit: 4.0
+                sidereal: false
+                ayanamshas: []
+                bodies:
+                  - key: me
+                    items:
+                      - dist: 0.8088701517670088
+                        dist_speed: -0.01826500058266234
+                        lng: 230.8704775381194
+                        lat: -3.1006771398988793
+                        lng_speed: 0.1642357950117912
+                        lat_speed: 0.0591202260413759
+                        jd: 2461336.5
+                        retrograde: false
+                        station: { last: peak, days_ago: 61.959, next: retro-start, days_until: 1.3005, shadow: pre }
+                        pheno: { illuminated: 0.3470634, elongation: 21.4828564, diameter: 0.0023103875, magnitude: 0.3352889 }
+                    stations:
+                      - { jd: 2461317.8815, type: shadow-start, speed: 1.2484199, lng: 215.03349 }
+                      - { jd: 2461337.8005, type: retro-start, speed: 0.0, lng: 230.978988 }
+                      - { jd: 2461348.8035, type: retro-peak, speed: -1.3088233, lng: 222.569056 }
+                      - { jd: 2461358.1624, type: retro-end, speed: 0.0, lng: 215.03349 }
+                      - { jd: 2461374.7614, type: shadow-end, speed: 1.4362936, lng: 230.978988 }
+                date: { jd: 2461311.5, utc: '2026-09-28T00:00:00Z', unix: 1790553600 }
+                start_date: { jd: 2461311.5, utc: '2026-09-28T00:00:00Z', unix: 1790553600 }
+                end_date: { jd: 2461381.5, utc: '2026-12-07T00:00:00Z', unix: 1796601600 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /ascendant:
+    get:
+      tags: [Angles and houses]
+      summary: The ascendant and the related angles
+      description: The top-level `ascendant` field is deprecated; read `points.ascendant`.
+      operationId: getAscendant
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+      responses:
+        '200':
+          description: The angles of the moment and place
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  ascendant: { type: number, deprecated: true }
+                  points: { $ref: '#/components/schemas/Angles' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /ascendant-timeline:
+    get:
+      tags: [Angles and houses]
+      summary: The ascendant at even steps
+      description: |
+        From `pdays` days before the moment to `days` days after it. The moment itself is a
+        sample whenever `pdays × pd` is a whole number. `/ascendant-progress` is a former
+        name for this endpoint and still works.
+      operationId: getAscendantTimeline
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - name: days
+          in: query
+          description: Days after the moment
+          schema: { type: number, default: 8 }
+        - name: pdays
+          in: query
+          description: Days before the moment
+          schema: { type: number, default: 1 }
+        - name: pd
+          in: query
+          description: Samples per day
+          schema: { type: number, default: 24 }
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: The samples, with the angles of the moment itself
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      geo: { $ref: '#/components/schemas/Geo' }
+                      days: { type: number }
+                      pdays: { type: number }
+                      pd: { type: number }
+                      points: { $ref: '#/components/schemas/Angles' }
+                      ascendants:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            jd: { type: number }
+                            lng: { type: number }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /angles:
+    get:
+      tags: [Angles and houses]
+      summary: Ascendant, MC, vertex and the other chart angles
+      operationId: getAngles
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+      responses:
+        '200':
+          description: The angles, as tropical longitudes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  angles: { $ref: '#/components/schemas/Angles' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /houses:
+    get:
+      tags: [Angles and houses]
+      summary: Angles and house cusps
+      description: |
+        Twelve cusps per system, or 36 for the Gauquelin sectors (`G`), which are numbered
+        clockwise from the ascendant, so their longitudes decrease. With `aya` the cusps are
+        sidereal by the first ayanamsha named: they move back by its value, and whole-sign
+        houses start at the sidereal sign of the ascendant. The `angles` stay tropical.
+      operationId: getHouses
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - name: hsys
+          in: query
+          description: House system letters, comma-separated (`P,K,W`), or `all`. `G` gives the 36 Gauquelin sectors.
+          schema: { type: string, default: W }
+          example: P,W
+        - $ref: '#/components/parameters/aya'
+      responses:
+        '200':
+          description: The angles and one set of cusps per system
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  sidereal: { type: boolean }
+                  ayanamsha: { $ref: '#/components/schemas/AyanamshaOrNull' }
+                  angles: { $ref: '#/components/schemas/Angles' }
+                  sets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        system: { type: string, example: P }
+                        name: { type: string, example: Placidus }
+                        cusps:
+                          type: array
+                          items: { type: number }
+                        fallback:
+                          type: string
+                          nullable: true
+                          description: The system used instead where the one asked for has no cusps at this latitude
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /ayanamsha:
+    get:
+      tags: [Positions]
+      summary: Ayanamsha values
+      operationId: getAyanamsha
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/aya'
+      responses:
+        '200':
+          description: The value of each ayanamsha asked for at the date
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  ayanamshas:
+                    type: array
+                    items: { $ref: '#/components/schemas/Ayanamsha' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /rise-set:
+    get:
+      tags: [Rise and set]
+      summary: Rise, set and meridian transits for the local day
+      description: The conventional almanac sunrise and sunset are `disc=upper`. The response's `options` shows what the parameters resolved to.
+      operationId: getRiseSet
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/disc'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/fixed'
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/twilight'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/geoc'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/hindu'
+        - $ref: '#/components/parameters/mode'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each body's events of the day. A time is `null` when the event does not happen.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  options: { $ref: '#/components/schemas/RiseSetOptions' }
+                  bodies:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        day_start: { $ref: '#/components/schemas/ListedMoment' }
+                        prev_set: { $ref: '#/components/schemas/ListedMoment' }
+                        rise: { $ref: '#/components/schemas/ListedMoment' }
+                        mc: { $ref: '#/components/schemas/ListedMoment' }
+                        set: { $ref: '#/components/schemas/ListedMoment' }
+                        ic: { $ref: '#/components/schemas/ListedMoment' }
+                        next_rise: { $ref: '#/components/schemas/ListedMoment' }
+                        min_alt: { type: number, description: Geometric altitude at the lower transit }
+                        max_alt: { type: number, description: Geometric altitude at the upper transit }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /rise-sets:
+    get:
+      tags: [Rise and set]
+      summary: Rise, set and transits day by day
+      description: |
+        The local days from `pdays` before the date up to `days` after it: nine days by
+        default. The default bodies are the Sun, Moon and the five classical planets. At most
+        20,000 body-days per request.
+      operationId: getRiseSets
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - name: days
+          in: query
+          description: Days after the date
+          schema: { type: number, default: 8 }
+        - name: pdays
+          in: query
+          description: Days before the date
+          schema: { type: number, default: 1 }
+        - $ref: '#/components/parameters/disc'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/fixed'
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/twilight'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/geoc'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/hindu'
+        - $ref: '#/components/parameters/mode'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each body's days
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      geo: { $ref: '#/components/schemas/Geo' }
+                      days: { type: number }
+                      pdays: { type: number }
+                      options: { $ref: '#/components/schemas/RiseSetOptions' }
+                      bodies:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            days:
+                              type: array
+                              items: { $ref: '#/components/schemas/TransitDay' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /rise-set-events:
+    get:
+      tags: [Rise and set]
+      summary: Each body's path over a place, as events with altitude and azimuth
+      description: |
+        Covers the local day of the date with about 12 hours either side. The events are the
+        body's risings, settings and meridian transits; the list opens with the last of them
+        at or before the start of the span and closes with the first at or after its end.
+        Between them come steps, `num` to a day, shared among the periods so that one falls
+        exactly on each event.
+
+        `interval` chooses the spacing: `even` (as near even in time as the events allow),
+        `ghati` (sixtieths of each day from one rising to the next; `num` is 60 or a multiple)
+        or `muhurta` (fifteenths of the day and of the night; `num` is 30 or a multiple). A
+        body that does not rise and set in the span has even steps, and its own `interval`
+        says so.
+      operationId: getRiseSetEvents
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - name: num
+          in: query
+          description: Steps to a day
+          schema: { type: integer, minimum: 2, maximum: 1440, default: 120 }
+        - name: interval
+          in: query
+          schema: { type: string, enum: [even, ghati, muhurta], default: even }
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/disc'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/fixed'
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/twilight'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/geoc'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/hindu'
+        - $ref: '#/components/parameters/mode'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each body's events
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      geo: { $ref: '#/components/schemas/Geo' }
+                      options: { $ref: '#/components/schemas/RiseSetOptions' }
+                      sidereal: { type: boolean }
+                      ayanamsha: { $ref: '#/components/schemas/AyanamshaOrNull' }
+                      day_start: { $ref: '#/components/schemas/Moment' }
+                      interval: { type: string, enum: [even, ghati, muhurta] }
+                      num: { type: integer }
+                      bodies:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            interval: { type: string, enum: [even, ghati, muhurta] }
+                            events:
+                              type: array
+                              items: { $ref: '#/components/schemas/PathEvent' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /transposed-positions:
+    get:
+      tags: [Rise and set]
+      summary: Each body's place at a historic moment, carried into the sky of the date
+      description: |
+        Takes where each body stood at a historic moment, typically a birth, and treats that
+        ecliptic longitude and latitude as a fixed point in the sky of the date and place
+        asked about. Each body is keyed `tp:` and its source (`tp:su`). `lng` and `lat` are
+        the historic values; `ras` and `dcl` use the obliquity of the date; `azi` and `alt`
+        are for the target place and moment. Only `azi_speed` and `alt_speed` are not zero.
+      operationId: getTransposedPositions
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/h_dt'
+        - $ref: '#/components/parameters/h_jd'
+        - $ref: '#/components/parameters/h_loc'
+        - $ref: '#/components/parameters/h_lat'
+        - $ref: '#/components/parameters/h_lng'
+        - $ref: '#/components/parameters/h_alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/psHistoric'
+      responses:
+        '200':
+          description: The transposed points
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/TransposedHeader'
+                  - type: object
+                    properties:
+                      bodies:
+                        type: array
+                        items:
+                          allOf:
+                            - $ref: '#/components/schemas/ExtendedPosition'
+                            - type: object
+                              properties:
+                                source: { type: string, example: su }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /transposed-transits:
+    get:
+      tags: [Rise and set]
+      summary: Rise, set and meridian transits of transposed places, day by day
+      description: |
+        The same days and fields as `/rise-sets`, with each point's `lng` and `lat`. A fixed
+        point has no disc and no parallax, so of the rise/set options only `horizon`,
+        `refraction` (with `pressure` and `temp`), `dip` and `nolat` have an effect.
+      operationId: getTransposedTransits
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/h_dt'
+        - $ref: '#/components/parameters/h_jd'
+        - $ref: '#/components/parameters/h_loc'
+        - $ref: '#/components/parameters/h_lat'
+        - $ref: '#/components/parameters/h_lng'
+        - $ref: '#/components/parameters/h_alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/psHistoric'
+        - name: days
+          in: query
+          description: Days after the date
+          schema: { type: number, default: 1 }
+        - name: pdays
+          in: query
+          description: Days before the date
+          schema: { type: number, default: 0 }
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each transposed point's days
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/TransposedHeader'
+                  - type: object
+                    properties:
+                      days: { type: number }
+                      pdays: { type: number }
+                      horizon_alt: { type: number, description: The altitude at rising and setting that the options resolve to }
+                      bodies:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string, example: 'tp:su' }
+                            source: { type: string, example: su }
+                            lng: { type: number }
+                            lat: { type: number }
+                            days:
+                              type: array
+                              items: { $ref: '#/components/schemas/TransitDay' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /stations:
+    get:
+      tags: [Motion and phases]
+      summary: Current speed and retrograde stations
+      description: Each body's speed at the date and its stations, the next `num`, or all those up to an end date, preceded by the last `before`. The default bodies are Mercury to Pluto.
+      operationId: getStations
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/bodies'
+        - name: num
+          in: query
+          description: How many stations after the date
+          schema: { type: integer, default: 4, maximum: 1000 }
+        - name: before
+          in: query
+          description: How many stations before the date
+          schema: { type: integer, default: 0, maximum: 255 }
+        - $ref: '#/components/parameters/dt2'
+        - $ref: '#/components/parameters/jd2'
+        - $ref: '#/components/parameters/days'
+        - $ref: '#/components/parameters/years'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each body's stations
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      bodies:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            speed: { type: number, description: Longitude speed at the date; negative when retrograde }
+                            retrograde: { type: boolean }
+                            stations:
+                              type: array
+                              items: { $ref: '#/components/schemas/Station' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /moon-phases:
+    get:
+      tags: [Motion and phases]
+      summary: The next lunar phases, with the Moon's longitude at each
+      description: Topocentric if the perspective is on the Earth's surface; geocentric otherwise.
+      operationId: getMoonPhases
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - name: num
+          in: query
+          description: How many phases, when no end date is given
+          schema: { type: integer, default: 4 }
+        - $ref: '#/components/parameters/dt2'
+        - $ref: '#/components/parameters/jd2'
+        - $ref: '#/components/parameters/days'
+        - $ref: '#/components/parameters/years'
+        - name: ps
+          in: query
+          schema: { type: string, enum: [geo, topo], default: geo }
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: The phases
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      ps: { $ref: '#/components/schemas/PerspectiveName' }
+                      sidereal: { type: boolean }
+                      ayanamsha: { $ref: '#/components/schemas/AyanamshaOrNull' }
+                      elongation: { type: number, description: Moon − Sun at the date, 0 to 360 }
+                      elongation_speed: { type: number }
+                      waxing: { type: boolean }
+                      phases:
+                        type: array
+                        items: { $ref: '#/components/schemas/MoonPhase' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /tithis:
+    get:
+      tags: [Indian astrology]
+      summary: The lunar days of the Indian calendar
+      description: |
+        A tithi is one of thirty equal 12° steps of the Moon − Sun elongation, numbered from
+        the new moon. The list opens with the tithi in force at the date and gives `num` of
+        them, or all those up to an end date. With `karanas=1` the list is of karanas, the
+        sixty halves of the tithis, in a `karanas` array instead of `tithis`. `phases` holds
+        the Moon phases within the span that none of the items begins at: the quarters for
+        tithis, none for karanas. Tithis are geocentric, so no place is needed.
+      operationId: getTithis
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - name: num
+          in: query
+          description: How many items, when no end date is given. Default 30 tithis.
+          schema: { type: integer, default: 30 }
+        - $ref: '#/components/parameters/dt2'
+        - $ref: '#/components/parameters/jd2'
+        - $ref: '#/components/parameters/days'
+        - $ref: '#/components/parameters/years'
+        - name: karanas
+          in: query
+          description: Switch. Lists karanas instead of tithis.
+          schema: { $ref: '#/components/schemas/Switch' }
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: The tithis or karanas
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      ps: { $ref: '#/components/schemas/PerspectiveName' }
+                      sidereal: { type: boolean }
+                      ayanamsha: { $ref: '#/components/schemas/AyanamshaOrNull' }
+                      elongation: { type: number }
+                      elongation_speed: { type: number }
+                      tithi: { $ref: '#/components/schemas/Tithi' }
+                      karana: { $ref: '#/components/schemas/Karana' }
+                      tithis:
+                        type: array
+                        description: Absent with `karanas=1`
+                        items:
+                          allOf:
+                            - $ref: '#/components/schemas/Tithi'
+                            - $ref: '#/components/schemas/TimedLongitude'
+                      karanas:
+                        type: array
+                        description: Only with `karanas=1`
+                        items:
+                          allOf:
+                            - $ref: '#/components/schemas/Karana'
+                            - $ref: '#/components/schemas/TimedLongitude'
+                      phases:
+                        type: array
+                        items: { $ref: '#/components/schemas/MoonPhase' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /nakshatra:
+    get:
+      tags: [Indian astrology]
+      summary: The lunar mansion of the Moon or of other bodies
+      description: |
+        The 27 nakshatras divide the sidereal zodiac into equal parts of 13°20′, each of four
+        padas. The result depends on the ayanamsha: the first key in `aya`, or True Citra
+        (`tc`) when none is given. Positions are geocentric. The ascendant (`as`) can be
+        asked for when a place is given; it has no `start_jd` or `end_jd`.
+      operationId: getNakshatra
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each body's nakshatra
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo:
+                    allOf: [{ $ref: '#/components/schemas/Geo' }]
+                    nullable: true
+                  ps: { $ref: '#/components/schemas/PerspectiveName' }
+                  ayanamsha: { $ref: '#/components/schemas/Ayanamsha' }
+                  span: { type: number, description: The width of a nakshatra in degrees }
+                  bodies:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        lng: { type: number, description: Sidereal longitude }
+                        num: { type: integer, minimum: 1, maximum: 27 }
+                        name: { type: string, example: Hasta }
+                        pada: { type: integer, minimum: 1, maximum: 4 }
+                        lord: { type: string, description: 'Key of its ruler in Vimshottari order', example: mo }
+                        degrees: { type: number, description: 'How far into it the longitude is' }
+                        fraction: { type: number, minimum: 0, maximum: 1 }
+                        start_jd: { type: number, nullable: true, description: When the body came into the nakshatra }
+                        end_jd: { type: number, nullable: true, description: When it leaves it }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /nakshatras:
+    get:
+      tags: [Indian astrology]
+      summary: The nakshatras a body passes through, with the moment it enters each
+      description: |
+        The Moon unless `bodies` names others. A list opens with the nakshatra in force at
+        the date and gives `num` of them, or all those up to an end date. A planet that turns
+        retrograde steps back into the one before, so a nakshatra can appear more than once.
+        A list holds 2,000 items at most, and a search by `num` stops forty years after the
+        date. The ascendant cannot be listed.
+      operationId: getNakshatras
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/bodies'
+        - name: num
+          in: query
+          schema: { type: integer, default: 27 }
+        - $ref: '#/components/parameters/dt2'
+        - $ref: '#/components/parameters/jd2'
+        - $ref: '#/components/parameters/days'
+        - $ref: '#/components/parameters/years'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Each body's list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      ps: { $ref: '#/components/schemas/PerspectiveName' }
+                      ayanamsha: { $ref: '#/components/schemas/Ayanamsha' }
+                      span: { type: number }
+                      bodies:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            items:
+                              type: array
+                              items:
+                                type: object
+                                properties:
+                                  num: { type: integer }
+                                  name: { type: string }
+                                  lord: { type: string }
+                                  start_jd: { type: number, description: When the body enters it; each ends where the next begins }
+                                  direct: { type: boolean, description: '`false` where the body enters it moving backwards' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /dasha:
+    get:
+      tags: [Indian astrology]
+      summary: Planetary periods counted from a seed point's nakshatra
+      description: |
+        A dasha system shares a span of years among a cycle of lords. The nakshatra of the
+        seed point picks the lord in force at the date and how much of its period has passed,
+        so the cycle begins before the date. Only `depth` levels are sent; a client divides
+        any period itself: its children are the whole of `lords`, beginning with the period's
+        own lord, each lasting the period's length × that lord's `years` / `base_years`.
+      operationId: getDasha
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - name: seed
+          in: query
+          description: The point counted from. `as` needs a place.
+          schema: { type: string, enum: [mo, su, ma, me, ju, ve, sa, ra, ke, as], default: mo }
+        - name: system
+          in: query
+          description: A key from `/dasha/systems`
+          schema: { type: string, default: vimshottari }
+        - name: years
+          in: query
+          description: The span the cycle is scaled to; the system's own span by default
+          schema: { type: number, minimum: 0.5, maximum: 120 }
+        - name: year_length
+          in: query
+          description: Days in a year
+          schema: { type: number, default: 365.242199 }
+        - name: depth
+          in: query
+          description: Levels returned
+          schema: { type: integer, minimum: 1, maximum: 3, default: 1 }
+        - name: at
+          in: query
+          description: A Julian Day or date-time. Adds `active`, the period in force then on each of the five levels.
+          schema: { type: string }
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: The cycle and its periods
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo:
+                    allOf: [{ $ref: '#/components/schemas/Geo' }]
+                    nullable: true
+                  ps: { $ref: '#/components/schemas/PerspectiveName' }
+                  ayanamsha: { $ref: '#/components/schemas/Ayanamsha' }
+                  seed:
+                    type: object
+                    properties:
+                      key: { type: string }
+                      name: { type: string }
+                      lng: { type: number, description: Sidereal longitude }
+                      nakshatra: { type: integer }
+                      scheme: { type: integer, enum: [27, 28] }
+                      fraction: { type: number, description: The share of the first lord's arc already behind it }
+                  system:
+                    allOf:
+                      - $ref: '#/components/schemas/DashaSystem'
+                      - type: object
+                        properties:
+                          years: { type: number }
+                          scale: { type: number, description: '`years` / `base_years`' }
+                          year_length: { type: number }
+                  balance_years: { type: number, description: What is left of the first period at the date }
+                  start_jd: { type: number }
+                  end_jd: { type: number }
+                  periods:
+                    type: array
+                    items: { $ref: '#/components/schemas/DashaPeriod' }
+                  at: { $ref: '#/components/schemas/Moment' }
+                  active:
+                    type: array
+                    description: Only with `at`
+                    items:
+                      type: object
+                      properties:
+                        level: { type: integer, minimum: 1, maximum: 5 }
+                        key: { type: string }
+                        start_jd: { type: number }
+                        end_jd: { type: number }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /dasha/systems:
+    get:
+      tags: [Indian astrology]
+      summary: The dasha systems with their lords and years, and the seed points
+      operationId: getDashaSystems
+      responses:
+        '200':
+          description: The systems and seeds
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  systems:
+                    type: array
+                    items: { $ref: '#/components/schemas/DashaSystem' }
+                  seeds:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        name: { type: string }
+
+  /indian-day:
+    get:
+      tags: [Indian astrology]
+      summary: The sunrise-to-sunrise day and its time units
+      operationId: getIndianDay
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/disc'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/fixed'
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/twilight'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/geoc'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/hindu'
+        - $ref: '#/components/parameters/mode'
+      responses:
+        '200':
+          description: The day the moment falls in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  options: { $ref: '#/components/schemas/RiseSetOptions' }
+                  rise: { $ref: '#/components/schemas/Moment' }
+                  set: { $ref: '#/components/schemas/Moment' }
+                  next_rise: { $ref: '#/components/schemas/Moment' }
+                  kind: { type: string, example: Normal }
+                  is_day_time: { type: boolean }
+                  day_length: { type: number, description: Days from sunrise to the next sunrise }
+                  daylight_length: { type: number }
+                  night_length: { type: number }
+                  progress: { type: number, description: The fraction of the day gone since sunrise }
+                  muhurta: { type: integer }
+                  ghati: { type: integer }
+                  vighati: { type: integer }
+                  lipta: { type: number }
+                  half_day_muhurta: { type: integer }
+                  weekday: { type: integer, description: 'Sunday 0, by the local date of the sunrise' }
+                  display: { type: string, example: '06:47:19.25' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /sphutas:
+    get:
+      tags: [Indian astrology]
+      summary: Upagrahas, special lagnas and sphutas, as sidereal longitudes
+      description: |
+        Three lists of calculated points for a moment at a place. Every longitude is sidereal
+        by the first key in `aya`, or True Citra (`tc`) when none is given. Positions are
+        geocentric unless `ps=topo`. Sunrise and sunset follow the rise/set options.
+      operationId: getSphutas
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/aya'
+        - name: ps
+          in: query
+          schema: { type: string, enum: [geo, topo], default: geo }
+        - $ref: '#/components/parameters/disc'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/fixed'
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/twilight'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/geoc'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/hindu'
+        - $ref: '#/components/parameters/mode'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: The points
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  ps: { type: string, enum: [geo, topo] }
+                  options: { $ref: '#/components/schemas/RiseSetOptions' }
+                  ayanamsha: { $ref: '#/components/schemas/Ayanamsha' }
+                  day:
+                    type: object
+                    properties:
+                      rise: { $ref: '#/components/schemas/Moment' }
+                      set: { $ref: '#/components/schemas/Moment' }
+                      next_rise: { $ref: '#/components/schemas/Moment' }
+                      kind: { type: string }
+                      is_day_time: { type: boolean }
+                      weekday: { type: integer }
+                      progress: { type: number }
+                      part_length: { type: number, description: Length in days of an eighth of the daylight or the night }
+                      part_lords:
+                        type: array
+                        description: The lords of the eight parts in order; `""` for the one without
+                        items: { type: string }
+                  sources:
+                    type: object
+                    description: The sidereal longitudes used
+                    additionalProperties: { type: number }
+                  yoga:
+                    type: object
+                    properties:
+                      num: { type: integer, minimum: 1, maximum: 27 }
+                      sum: { type: number }
+                      fraction: { type: number }
+                  upagrahas:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string, example: gulika }
+                        name: { type: string }
+                        lord: { type: string }
+                        part: { type: integer, minimum: 1, maximum: 8 }
+                        date: { $ref: '#/components/schemas/ListedMoment' }
+                        lng: { type: number }
+                  lagnas:
+                    type: array
+                    items: { $ref: '#/components/schemas/NamedPoint' }
+                  sphutas:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/NamedPoint'
+                        - type: object
+                          properties:
+                            nakshatra:
+                              type: object
+                              description: The yogi and avayogi sphutas only
+                              properties:
+                                num: { type: integer }
+                                name: { type: string }
+                                lord: { type: string }
+                            lord: { type: string }
+                  santana_tithi: { type: integer, minimum: 1, maximum: 30 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /greek-lots:
+    get:
+      tags: [Hellenistic astrology]
+      summary: Greek lots (Fortune, Spirit and the lots built on them)
+      operationId: getGreekLots
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/aya'
+        - name: ps
+          in: query
+          schema: { type: string, enum: [geo, topo], default: geo }
+        - $ref: '#/components/parameters/disc'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/fixed'
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/twilight'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/geoc'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/hindu'
+        - $ref: '#/components/parameters/mode'
+      responses:
+        '200':
+          description: The lots
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  ps: { $ref: '#/components/schemas/PerspectiveName' }
+                  options: { $ref: '#/components/schemas/RiseSetOptions' }
+                  sidereal: { type: boolean }
+                  ayanamsha: { $ref: '#/components/schemas/AyanamshaOrNull' }
+                  is_day_time: { type: boolean, description: Whether the Sun is above the horizon, which decides the formulas }
+                  ascendant: { type: number }
+                  lots:
+                    type: array
+                    items: { $ref: '#/components/schemas/NamedPoint' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /pheno:
+    get:
+      tags: [Motion and phases]
+      summary: Phase, elongation, diameter, magnitude and axial tilt
+      description: Geocentric phenomena at one moment. The default bodies are the Sun, the Moon and the planets.
+      operationId: getPheno
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/bodies'
+      responses:
+        '200':
+          description: Each body's phenomena
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  bodies:
+                    type: array
+                    items:
+                      allOf:
+                        - type: object
+                          properties:
+                            key: { type: string }
+                        - $ref: '#/components/schemas/Phenomena'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /aspects:
+    get:
+      tags: [Motion and phases]
+      summary: Aspects between bodies at one moment
+      description: Every aspect between the bodies, by ecliptic longitude. Local Space falls back to topocentric.
+      operationId: getAspects
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/aspects'
+        - $ref: '#/components/parameters/orb'
+        - $ref: '#/components/parameters/ps'
+      responses:
+        '200':
+          description: The aspects found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  ps: { $ref: '#/components/schemas/PerspectiveName' }
+                  targets:
+                    type: array
+                    items: { $ref: '#/components/schemas/AspectTarget' }
+                  bodies:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        lng: { type: number }
+                  aspects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        a: { type: string }
+                        b: { type: string }
+                        aspect: { type: number, description: The angle matched }
+                        orb: { type: number }
+                        divergence: { type: number, description: Degrees from exact }
+                        separation: { type: number, description: The angle between the two bodies }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /bulk/charts:
+    post:
+      tags: [Bulk]
+      summary: The positions of `bodies` for each record
+      description: |
+        A problem with one record never fails the request: the record is left out and listed
+        under `errors`. At most 100,000 records and a body of 64 MB.
+      operationId: postBulkCharts
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bulkTags'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordList' }
+            example:
+              - { ref: UniqueNameA, lat: 44.8993, lng: 12.39373, dt: '1976-12-08T17:39:45Z', tags: { sex: f } }
+              - { ref: UniqueNameB, lat: 48.1462, lng: 11.38975, dt: '1969-07-06T09:24:37Z' }
+      responses:
+        '200':
+          description: One chart per record that could be calculated, in the order of the request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkCharts' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+
+  /bulk/aspects/pairs:
+    post:
+      tags: [Bulk]
+      summary: The pairs of records in aspect
+      description: Aspects are sought only between the `a` and the `b` of the same pair.
+      operationId: postBulkAspectsPairs
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bodies2'
+        - $ref: '#/components/parameters/aspects'
+        - $ref: '#/components/parameters/orb'
+        - $ref: '#/components/parameters/prog'
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PairList' }
+      responses:
+        '200':
+          description: The pairs with at least one aspect
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkAspects' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+
+  /bulk/aspects/one-to-many:
+    post:
+      tags: [Bulk]
+      summary: The targets in aspect to a source record
+      operationId: postBulkAspectsOneToMany
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bodies2'
+        - $ref: '#/components/parameters/aspects'
+        - $ref: '#/components/parameters/orb'
+        - $ref: '#/components/parameters/bulkTags'
+        - $ref: '#/components/parameters/prog'
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source: { $ref: '#/components/schemas/Record' }
+                target:
+                  type: array
+                  description: '`targets` is accepted as another name'
+                  items: { $ref: '#/components/schemas/Record' }
+      responses:
+        '200':
+          description: The targets with at least one aspect
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkAspects' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422':
+          description: The source chart cannot be calculated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /bulk/aspects/many-to-many:
+    post:
+      tags: [Bulk]
+      summary: Every two records in aspect
+      description: |
+        With the same `bodies` and `bodies2` each two records appear once, the earlier of the
+        list as `a`. With different lists they are tried both ways round. At most 5,000
+        records after filtering.
+      operationId: postBulkAspectsManyToMany
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bodies2'
+        - $ref: '#/components/parameters/aspects'
+        - $ref: '#/components/parameters/orb'
+        - $ref: '#/components/parameters/bulkTags'
+        - $ref: '#/components/parameters/prog'
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordList' }
+      responses:
+        '200':
+          description: The pairs of records with at least one aspect
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BulkAspects' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+
+  /bulk/sheet/preview:
+    post:
+      tags: [Bulk from spreadsheets]
+      summary: Reads a spreadsheet and suggests a mapping
+      description: |
+        Calculates nothing. Answers with the sheet's columns, its first 20 rows and a mapping:
+        the one sent, or one guessed from the column names. Nothing is kept between this and
+        the calculation, so the file is sent both times.
+      operationId: postBulkSheetPreview
+      parameters:
+        - name: target
+          in: query
+          required: true
+          description: Which bulk endpoint the mapping is for
+          schema: { type: string, enum: [charts, pairs, one-to-many, many-to-many] }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/SheetUpload' }
+      responses:
+        '200':
+          description: The preview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  columns:
+                    type: array
+                    description: Each column, with its key, sample values and, where mapped, its `target` field
+                    items: { type: object, additionalProperties: true }
+                  rows:
+                    type: array
+                    description: The first 20 rows
+                    items: { type: object, additionalProperties: true }
+                  sheets:
+                    type: array
+                    description: The worksheets of a workbook
+                    items: { type: string }
+                  mapping: { $ref: '#/components/schemas/SheetMapping' }
+                  suggested: { type: boolean, description: Whether the mapping was guessed from the column names }
+                  problems:
+                    type: array
+                    description: What keeps the mapping from fitting
+                    items: { type: string }
+                  items:
+                    type: array
+                    description: The first rows as the records the mapping makes of them
+                    items: { type: object, additionalProperties: true }
+                  errors:
+                    type: array
+                    items: { $ref: '#/components/schemas/BulkError' }
+                  formats:
+                    type: object
+                    description: How each record's date and time columns were found to be written, judged on the first 1,000 rows
+                    additionalProperties: true
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+
+  /bulk/charts/sheet:
+    post:
+      tags: [Bulk from spreadsheets]
+      summary: Charts for the rows of a spreadsheet
+      description: The reply is that of `/bulk/charts`, plus `sheet`. A mapping that does not fit the sheet is a 422 listing every problem.
+      operationId: postBulkChartsSheet
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bulkTags'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/SheetUpload' }
+      responses:
+        '200':
+          description: The charts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BulkCharts'
+                  - $ref: '#/components/schemas/SheetReport'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/MappingProblems' }
+
+  /bulk/aspects/pairs/sheet:
+    post:
+      tags: [Bulk from spreadsheets]
+      summary: Aspects between the two records of each row
+      operationId: postBulkAspectsPairsSheet
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bodies2'
+        - $ref: '#/components/parameters/aspects'
+        - $ref: '#/components/parameters/orb'
+        - $ref: '#/components/parameters/prog'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/SheetUpload' }
+      responses:
+        '200':
+          description: The pairs in aspect
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BulkAspects'
+                  - $ref: '#/components/schemas/SheetReport'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/MappingProblems' }
+
+  /bulk/aspects/one-to-many/sheet:
+    post:
+      tags: [Bulk from spreadsheets]
+      summary: The rows in aspect to a source record
+      description: The source is a row of the sheet (`source_row` in the mapping, the first usable row by default) or the `source` form part.
+      operationId: postBulkAspectsOneToManySheet
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bodies2'
+        - $ref: '#/components/parameters/aspects'
+        - $ref: '#/components/parameters/orb'
+        - $ref: '#/components/parameters/bulkTags'
+        - $ref: '#/components/parameters/prog'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SheetUpload'
+                - type: object
+                  properties:
+                    source:
+                      type: string
+                      description: The source record as JSON, when it is not a row of the sheet
+      responses:
+        '200':
+          description: The targets in aspect
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BulkAspects'
+                  - $ref: '#/components/schemas/SheetReport'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/MappingProblems' }
+
+  /bulk/aspects/many-to-many/sheet:
+    post:
+      tags: [Bulk from spreadsheets]
+      summary: Every two rows in aspect
+      operationId: postBulkAspectsManyToManySheet
+      parameters:
+        - $ref: '#/components/parameters/bodies'
+        - $ref: '#/components/parameters/bodies2'
+        - $ref: '#/components/parameters/aspects'
+        - $ref: '#/components/parameters/orb'
+        - $ref: '#/components/parameters/bulkTags'
+        - $ref: '#/components/parameters/prog'
+        - $ref: '#/components/parameters/bulkPs'
+        - $ref: '#/components/parameters/aya'
+        - $ref: '#/components/parameters/sid'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/SheetUpload' }
+      responses:
+        '200':
+          description: The pairs of rows in aspect
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BulkAspects'
+                  - $ref: '#/components/schemas/SheetReport'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/MappingProblems' }
+
+components:
+  parameters:
+    dt:
+      name: dt
+      in: query
+      description: Date-time `YYYY-MM-DDThh:mm:ss`, or any leading part (`1990-08-23T12`, `1990-08-23`). UTC unless an offset is given. Defaults to now.
+      schema: { type: string }
+      example: '1996-01-12T11:25:00'
+    jd:
+      name: jd
+      in: query
+      description: Julian Day (UT). Takes precedence over `dt` and ignores the offsets.
+      schema: { type: number }
+      example: 2450094.975694
+    tzos:
+      name: tzos
+      in: query
+      description: Offset of `dt` from UTC in seconds, east positive. `tzs` is an alias.
+      schema: { type: integer }
+    tzom:
+      name: tzom
+      in: query
+      description: The same offset in minutes
+      schema: { type: number }
+    tzoh:
+      name: tzoh
+      in: query
+      description: The same offset in hours; fractions allowed (`5.5`)
+      schema: { type: number }
+    dt2:
+      name: dt2
+      in: query
+      description: End of the range as a date-time, like `dt`
+      schema: { type: string }
+    jd2:
+      name: jd2
+      in: query
+      description: End of the range as a Julian Day
+      schema: { type: number }
+    days:
+      name: days
+      in: query
+      description: Length of the range or series in days
+      schema: { type: number }
+    years:
+      name: years
+      in: query
+      description: Length of the range or series in years of 365.24219 days, rounded up to a whole day
+      schema: { type: number }
+    pd:
+      name: pd
+      in: query
+      description: Samples per day
+      schema: { type: number, default: 1, exclusiveMinimum: true, minimum: 0 }
+    df:
+      name: df
+      in: query
+      description: |
+        How the times of listings are written: `jd` (Julian Day), `iso` (UTC date-time under
+        `utc`; `utc` is accepted too), `unix` (whole seconds) or `all` (date objects keep all
+        three; a time given alone stays a Julian Day). The dates that head a response are
+        always whole.
+      schema: { type: string, enum: [jd, iso, utc, unix, all], default: jd }
+    loc:
+      name: loc
+      in: query
+      description: The place as `lat,lng` or `lat,lng,alt`, in degrees and metres. Needed for topocentric positions and horizontal coordinates.
+      schema: { type: string }
+      example: 56.1,-3.6
+    locRequired:
+      name: loc
+      in: query
+      description: The place as `lat,lng` or `lat,lng,alt`, in degrees and metres. A place is required, here or as `lat` and `lng`.
+      schema: { type: string }
+      example: 56.1,-3.6
+    lat:
+      name: lat
+      in: query
+      description: Latitude in degrees, north positive. Overrides that part of `loc`.
+      schema: { type: number, minimum: -90, maximum: 90 }
+    lng:
+      name: lng
+      in: query
+      description: Longitude in degrees, east positive. Overrides that part of `loc`.
+      schema: { type: number, minimum: -180, maximum: 180 }
+    alt:
+      name: alt
+      in: query
+      description: Altitude in metres. Overrides that part of `loc`.
+      schema: { type: number }
+    bodies:
+      name: bodies
+      in: query
+      description: |
+        Comma-separated body keys, e.g. `su,mo,ve,ma`, and the set names `default` (`as`,
+        `su`, `mo`, `me`, `ve`, `ma`, `ju`, `sa`, `ur`, `ne`, `pl`, `ke`, `ra`) and `basic`
+        (`default` without `ur`, `ne` and `pl`). A set name can be mixed with keys:
+        `basic,ch`. See `/bodies` for the keys; stars are `hip:NUMBER`. The ascendant (`as`)
+        needs a place.
+      schema: { type: string }
+      example: su,mo,ve,ma
+    body:
+      name: body
+      in: query
+      description: A single body key
+      schema: { type: string }
+      example: ma
+    cs:
+      name: cs
+      in: query
+      description: Coordinate system, or `all` for the three together. `eq` is an older name for the same parameter.
+      schema: { type: string, enum: [ecliptic, ecl, '0', equatorial, equ, '1', horizontal, hor, '2', all], default: ecliptic }
+    ps:
+      name: ps
+      in: query
+      description: |
+        Perspective: where the observer is. Either the key or the name is accepted. `topo`
+        and `local` need a place. For the longitude and position endpoints the default is
+        `topo` when a place is given and `geo` when not; elsewhere it is `geo`.
+
+        | Key | Name | Observer |
+        |---|---|---|
+        | `geo` | `geocentric` | Centre of the Earth |
+        | `topo` | `topocentric` | A place on the Earth's surface |
+        | `local` | `local-space-horizon` | A place on the Earth, with positions on the local horizon |
+        | `helio` | `heliocentric` | Centre of the Sun |
+        | `seleno` | `selenocentric` | Centre of the Moon |
+        | `hermeo` | `hermeocentric` | Centre of Mercury |
+        | `cythero` | `cytherocentric` | Centre of Venus |
+        | `areo` | `areocentric` | Centre of Mars |
+        | `jovi` | `jovicentric` | Centre of Jupiter |
+        | `crono` | `cronocentric` | Centre of Saturn |
+        | `bary` | `barycentric` | Centre of mass of the solar system |
+      schema:
+        type: string
+        enum: [geo, topo, local, helio, seleno, hermeo, cythero, areo, jovi, crono, bary]
+    psCombined:
+      name: ps
+      in: query
+      description: |
+        Perspective, as for the other endpoints (`geo`, `topo`, `local`, `helio`, `seleno`,
+        `hermeo`, `cythero`, `areo`, `jovi`, `crono`, `bary`), or a combined key for several
+        at once: `tg` (`topo`, `geo`), `hg` (`helio`, `geo`), `htg` (`helio`, `topo`, `geo`)
+        or `both` (the older name for `tg`). With a combined key each body holds its `key`
+        and one block for each perspective, named by the short key. A combination with
+        `topo` needs a place.
+      schema:
+        type: string
+        enum: [geo, topo, local, helio, seleno, hermeo, cythero, areo, jovi, crono, bary, tg, hg, htg, both]
+    psHistoric:
+      name: ps
+      in: query
+      description: '`topo`: the historic positions are seen from the historic place, the default when one is given. `geo`: from the centre of the Earth, the default without one.'
+      schema: { type: string, enum: [geo, topo] }
+    bulkPs:
+      name: ps
+      in: query
+      schema: { type: string, enum: [geo, topo], default: geo }
+    aya:
+      name: aya
+      in: query
+      description: Ayanamsha keys, comma-separated (`lh`, `kr`, `tc`, ...), or `all`. Where one ayanamsha is applied, it is the first named.
+      schema: { type: string }
+      example: lh
+    sid:
+      name: sid
+      in: query
+      description: Switch. Subtracts the first ayanamsha from ecliptic longitudes.
+      schema: { $ref: '#/components/schemas/Switch' }
+    phenoExtended:
+      name: pheno
+      in: query
+      description: Switch. Nests each body's phenomena under `pheno`, as `/extended-pheno` does.
+      schema: { $ref: '#/components/schemas/Switch' }
+    aspects:
+      name: aspects
+      in: query
+      description: Aspect definitions as `angle:orb` pairs
+      schema: { type: string }
+      example: 0:8,60:6,90:8
+    orb:
+      name: orb
+      in: query
+      description: One orb for the default aspects (conjunction, sextile, square, trine, opposition)
+      schema: { type: number }
+    disc:
+      name: disc
+      in: query
+      description: Part of the disc that touches the horizon
+      schema: { type: string, enum: [upper, center, lower], default: center }
+    refraction:
+      name: refraction
+      in: query
+      description: '`1` standard refraction, `0` none'
+      schema: { type: string, enum: ['1', '0'], default: '1' }
+    pressure:
+      name: pressure
+      in: query
+      description: Air pressure in hPa, to scale the refraction. Standard is 1010.
+      schema: { type: number }
+    temp:
+      name: temp
+      in: query
+      description: Temperature in °C, to scale the refraction. Standard is 10.
+      schema: { type: number }
+    fixed:
+      name: fixed
+      in: query
+      description: Switch. Uses a fixed mean radius for the Sun and Moon instead of the actual one.
+      schema: { $ref: '#/components/schemas/Switch' }
+    horizon:
+      name: horizon
+      in: query
+      description: Apparent altitude of the horizon in degrees, for a ridge (`2`) or a view downwards (`-1`)
+      schema: { type: number }
+    twilight:
+      name: twilight
+      in: query
+      description: The Sun's centre 6°, 12° or 18° below the horizon. Disc, refraction and dip are then not used.
+      schema: { type: string, enum: [civil, nautical, astronomical] }
+    dip:
+      name: dip
+      in: query
+      description: Switch. Lowers the horizon by the dip for the observer's altitude.
+      schema: { $ref: '#/components/schemas/Switch' }
+    geoc:
+      name: geoc
+      in: query
+      description: Switch. Uses geocentric positions, ignoring parallax.
+      schema: { $ref: '#/components/schemas/Switch' }
+    nolat:
+      name: nolat
+      in: query
+      description: Switch. Places the body on the ecliptic, ignoring its latitude.
+      schema: { $ref: '#/components/schemas/Switch' }
+    hindu:
+      name: hindu
+      in: query
+      description: 'Switch. The traditional Hindu rising: centre, no refraction, geocentric, no latitude.'
+      schema: { $ref: '#/components/schemas/Switch' }
+    mode:
+      name: mode
+      in: query
+      description: |
+        The older numeric presets; the parameters above override the preset.
+
+        | `mode` | Disc | Refraction | Fixed radius |
+        |---|---|---|---|
+        | 0 | upper | yes | no |
+        | 1, 3 | center | yes | no |
+        | 2 | center | no | no |
+        | 4 | lower | no | no |
+        | 5 | lower | yes | no |
+        | 6 | upper | no | yes |
+        | 7 | upper | yes | yes |
+      schema: { type: integer, minimum: 0, maximum: 7 }
+    h_dt:
+      name: h_dt
+      in: query
+      description: The historic moment as a date-time. It takes the same offset as `dt`. One of `h_dt` and `h_jd` is required.
+      schema: { type: string }
+      example: '1966-07-18T15:00:00'
+    h_jd:
+      name: h_jd
+      in: query
+      description: The historic moment as a Julian Day
+      schema: { type: number }
+    h_loc:
+      name: h_loc
+      in: query
+      description: The historic place, as `loc`
+      schema: { type: string }
+    h_lat:
+      name: h_lat
+      in: query
+      schema: { type: number }
+    h_lng:
+      name: h_lng
+      in: query
+      schema: { type: number }
+    h_alt:
+      name: h_alt
+      in: query
+      schema: { type: number }
+    bodies2:
+      name: bodies2
+      in: query
+      description: 'Bodies of chart B. Default: the same as `bodies`.'
+      schema: { type: string }
+    bulkTags:
+      name: tags
+      in: query
+      description: |
+        Keep only records whose `tags` have all these members, as `key:value` pairs. A tag
+        that is a list matches if any of its members does. Applied before anything is
+        calculated; not applied to `source` or to pairs.
+      schema: { type: string }
+      example: sex:f,group:2
+    prog:
+      name: prog
+      in: query
+      description: Compare secondary-progressed charts (a day for each year of age) as they stand on `dt` or `jd` (default now)
+      schema: { type: string, enum: [a, b, ab] }
+
+  responses:
+    BadRequest:
+      description: A parameter is missing or wrong
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { valid: false, error: 'unknown df: nope (use jd, iso, unix or all)' }
+    OutOfRange:
+      description: The date is outside the ephemeris files, or a body cannot be calculated
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooLarge:
+      description: Too many records, or a body or file over the size limit
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    MappingProblems:
+      description: The mapping does not fit the sheet; every problem is listed
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                properties:
+                  problems:
+                    type: array
+                    items: { type: string }
+
+  schemas:
+    Switch:
+      type: string
+      description: '`1`, `true` or `on` turns it on; `0`, `false` or `off` turns it off, in any letter case'
+      enum: ['1', 'true', 'on', '0', 'false', 'off']
+    Error:
+      type: object
+      properties:
+        valid: { type: boolean, enum: [false] }
+        error: { type: string }
+    Moment:
+      type: object
+      description: A moment in all three forms
+      properties:
+        jd: { type: number, description: Julian Day (UT) }
+        utc: { type: string, description: UTC date-time ending in `Z`, example: '1996-01-12T11:25:00Z' }
+        unix: { type: integer, description: Seconds since 1970 }
+    ListedMoment:
+      type: object
+      nullable: true
+      description: A moment in a listing, in the one form `df` asks for (all three with `df=all`); `null` when the event does not happen
+      properties:
+        jd: { type: number }
+        utc: { type: string }
+        unix: { type: integer }
+    SpanDates:
+      type: object
+      description: The dates of a response that covers a span of time
+      properties:
+        date: { $ref: '#/components/schemas/Moment' }
+        start_date: { $ref: '#/components/schemas/Moment' }
+        end_date:
+          allOf: [{ $ref: '#/components/schemas/Moment' }]
+          nullable: true
+          description: '`null` when the request is open-ended'
+    Geo:
+      type: object
+      description: The place on the Earth
+      properties:
+        lat: { type: number }
+        lng: { type: number }
+        alt: { type: number, description: Metres }
+    PerspectiveName:
+      type: string
+      enum: [geocentric, topocentric, local-space-horizon, heliocentric, selenocentric, hermeocentric, cytherocentric, areocentric, jovicentric, cronocentric, barycentric]
+    Engine:
+      type: string
+      description: How the position was calculated
+      enum: [jpl, analytic]
+    Ayanamsha:
+      type: object
+      properties:
+        key: { type: string, example: lh }
+        name: { type: string, example: lahiri }
+        value: { type: number, description: Degrees at the date }
+    AyanamshaOrNull:
+      allOf: [{ $ref: '#/components/schemas/Ayanamsha' }]
+      nullable: true
+      description: The ayanamsha applied, or `null` for tropical longitudes
+    Angles:
+      type: object
+      description: The chart angles of a moment and place, as tropical longitudes
+      properties:
+        ascendant: { type: number }
+        descendant: { type: number }
+        mc: { type: number }
+        ic: { type: number }
+        armc: { type: number, description: Right ascension of the midheaven }
+        nonagesimal: { type: number, description: 'The highest point of the ecliptic, the ascendant − 90°' }
+        vertex: { type: number }
+        equasc: { type: number, description: Equatorial ascendant }
+        coasc1: { type: number, description: Co-ascendant (Koch) }
+        coasc2: { type: number, description: Co-ascendant (Munkasey) }
+        polasc: { type: number, description: Polar ascendant }
+    PositionsHeader:
+      type: object
+      properties:
+        date: { $ref: '#/components/schemas/Moment' }
+        geo: { $ref: '#/components/schemas/Geo' }
+        cs: { type: string, enum: [ecliptic, equatorial, horizontal, all] }
+        ps:
+          type: string
+          description: The perspective's name, or the combined key
+        sidereal: { type: boolean }
+        ayanamshas:
+          type: array
+          items: { $ref: '#/components/schemas/Ayanamsha' }
+        points:
+          allOf: [{ $ref: '#/components/schemas/Angles' }]
+          description: Only when the observer is at a place
+    Coordinates:
+      type: object
+      description: |
+        A position in one coordinate system. The two angles and their speeds are named after
+        it: `lng`, `lat` (ecliptic), `ras`, `dcl` (equatorial) or `azi`, `alt` (horizontal).
+      properties:
+        dist: { type: number, description: Distance in AU }
+        dist_speed: { type: number, description: AU per day }
+        lng: { type: number, description: Ecliptic longitude; sidereal with `sid` }
+        lat: { type: number }
+        lng_speed: { type: number, description: Negative when retrograde }
+        lat_speed: { type: number }
+        ras: { type: number, description: 'Right ascension in degrees (with `cs=equ`)' }
+        dcl: { type: number, description: 'Declination (with `cs=equ`)' }
+        ras_speed: { type: number }
+        dcl_speed: { type: number }
+        azi: { type: number, description: 'Azimuth (with `cs=hor`)' }
+        alt: { type: number, description: 'Altitude (with `cs=hor`)' }
+        azi_speed: { type: number }
+        alt_speed: { type: number }
+    BodyPosition:
+      description: A body with its position, or with one block for each perspective of a combined `ps`
+      oneOf:
+        - allOf:
+            - type: object
+              properties:
+                key: { type: string }
+            - $ref: '#/components/schemas/Coordinates'
+        - type: object
+          properties:
+            key: { type: string }
+            geo: { $ref: '#/components/schemas/Coordinates' }
+            topo: { $ref: '#/components/schemas/Coordinates' }
+            helio: { $ref: '#/components/schemas/Coordinates' }
+    ExtendedCoordinates:
+      type: object
+      description: A position in all three coordinate systems
+      properties:
+        lng: { type: number }
+        lat: { type: number }
+        ras: { type: number }
+        dcl: { type: number }
+        azi: { type: number, nullable: true, description: '`null` from a centre other than the Earth' }
+        alt: { type: number, nullable: true }
+        lng_speed: { type: number }
+        lat_speed: { type: number }
+        ras_speed: { type: number }
+        dcl_speed: { type: number }
+        azi_speed: { type: number, nullable: true }
+        alt_speed: { type: number, nullable: true }
+        dist: { type: number }
+        dist_speed: { type: number }
+        pheno:
+          allOf: [{ $ref: '#/components/schemas/Phenomena' }]
+          description: Only when phenomena are asked for and the body has them
+    ExtendedPosition:
+      description: A body in all three coordinate systems, or with one block for each perspective of a combined `ps`
+      oneOf:
+        - allOf:
+            - type: object
+              properties:
+                key: { type: string }
+            - $ref: '#/components/schemas/ExtendedCoordinates'
+        - type: object
+          properties:
+            key: { type: string }
+            geo: { $ref: '#/components/schemas/ExtendedCoordinates' }
+            topo: { $ref: '#/components/schemas/ExtendedCoordinates' }
+            helio: { $ref: '#/components/schemas/ExtendedCoordinates' }
+    Phenomena:
+      type: object
+      properties:
+        phase_angle: { type: number, description: Sun–body–Earth angle }
+        illuminated: { type: number, description: 'Illuminated fraction of the disc, 0 to 1' }
+        elongation: { type: number, description: Angular distance from the Sun }
+        diameter: { type: number, description: Apparent diameter of the disc in degrees }
+        magnitude: { type: number, nullable: true, description: Apparent visual magnitude }
+        tilt: { type: number, description: Axial tilt to the pole of the body's orbit; absent where no rotation axis is known }
+    TimelinePheno:
+      type: object
+      description: Interpolated geocentric phenomena at a timeline sample
+      properties:
+        illuminated: { type: number, description: 'Illuminated fraction of the disc, 0 to 1' }
+        elongation: { type: number, description: 'Signed: positive east of the Sun (an evening object), negative west of it' }
+        diameter: { type: number }
+        magnitude: { type: number, nullable: true }
+    StationState:
+      type: object
+      description: Where a timeline sample falls among the body's stations. A side with no station found is left out.
+      properties:
+        last: { $ref: '#/components/schemas/StationType' }
+        days_ago: { type: number }
+        next: { $ref: '#/components/schemas/StationType' }
+        days_until: { type: number }
+        shadow:
+          type: string
+          enum: [pre, post, none]
+          description: |
+            `pre` from the day the body first reaches the degree it will later turn direct at
+            until it turns retrograde; `post` from the day it turns direct until it regains
+            the degree it turned back at; `none` otherwise, which includes the retrograde itself.
+      required: [shadow]
+    TimelineExtras:
+      type: object
+      properties:
+        retrograde: { type: boolean, description: 'Only with `stations=1`' }
+        station: { $ref: '#/components/schemas/StationState' }
+        pheno: { $ref: '#/components/schemas/TimelinePheno' }
+    TimelineItem:
+      description: A sample, or one block for each perspective of a combined `ps`. The extras of `stations=1` and `pheno=1` go with the position seen from the Earth.
+      oneOf:
+        - allOf:
+            - type: object
+              properties:
+                jd: { type: number }
+            - $ref: '#/components/schemas/Coordinates'
+            - $ref: '#/components/schemas/TimelineExtras'
+        - type: object
+          properties:
+            jd: { type: number }
+            geo:
+              allOf:
+                - $ref: '#/components/schemas/Coordinates'
+                - $ref: '#/components/schemas/TimelineExtras'
+            topo:
+              allOf:
+                - $ref: '#/components/schemas/Coordinates'
+                - $ref: '#/components/schemas/TimelineExtras'
+            helio: { $ref: '#/components/schemas/Coordinates' }
+    StationType:
+      type: string
+      enum: [peak, retro-start, retro-peak, retro-end]
+      description: '`peak`: fastest direct motion. `retro-start`: turns retrograde. `retro-peak`: fastest retrograde motion. `retro-end`: turns direct.'
+    Station:
+      type: object
+      properties:
+        jd: { type: number }
+        type: { $ref: '#/components/schemas/StationType' }
+        speed: { type: number, description: Longitude speed at the station; zero at the two turning points }
+    MotionEvent:
+      type: object
+      description: A station of a timeline, or an end of a retrograde's shadow
+      properties:
+        jd: { type: number }
+        type:
+          type: string
+          enum: [peak, retro-start, retro-peak, retro-end, shadow-start, shadow-end]
+        speed: { type: number }
+        lng: { type: number, description: The body's longitude at the event; sidereal with `sid` }
+    MoonPhase:
+      type: object
+      properties:
+        jd: { type: number }
+        phase: { type: integer, enum: [1, 2, 3, 4], description: '1 new moon, 2 first quarter, 3 full moon, 4 last quarter' }
+        lng: { type: number, description: The Moon's longitude then; sidereal when `aya` names an ayanamsha }
+    Tithi:
+      type: object
+      properties:
+        num: { type: integer, minimum: 1, maximum: 30 }
+        paksha: { type: string, enum: [Shukla, Krishna] }
+        day: { type: integer, minimum: 1, maximum: 15 }
+        name: { type: string, example: Saptami }
+        phase: { type: integer, enum: [1, 2, 3, 4], description: The Moon phase in force as it begins }
+        phase_offset: { type: integer, minimum: 0, maximum: 14, description: How many karanas into that phase it begins }
+    Karana:
+      type: object
+      properties:
+        num: { type: integer, minimum: 1, maximum: 60 }
+        name: { type: string, example: Vishti }
+        tithi: { type: integer }
+        half: { type: integer, enum: [1, 2] }
+        phase: { type: integer, enum: [1, 2, 3, 4] }
+        phase_offset: { type: integer, minimum: 0, maximum: 14 }
+    TimedLongitude:
+      type: object
+      properties:
+        jd: { type: number, description: When it begins }
+        lng: { type: number, description: The Moon's longitude as it begins }
+    NamedPoint:
+      type: object
+      properties:
+        key: { type: string }
+        name: { type: string }
+        lng: { type: number }
+    DashaSystem:
+      type: object
+      properties:
+        key: { type: string, example: vimshottari }
+        name: { type: string }
+        base_years: { type: number }
+        scheme: { type: integer, enum: [27, 28], description: Nakshatras counted; 28 includes Abhijit as the 22nd }
+        levels: { type: integer }
+        lords:
+          type: array
+          description: The cycle in order
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              years: { type: number, description: Unscaled }
+    DashaPeriod:
+      type: object
+      properties:
+        key: { type: string }
+        start_jd: { type: number }
+        end_jd: { type: number }
+        children:
+          type: array
+          description: Down to `depth`
+          items: { $ref: '#/components/schemas/DashaPeriod' }
+    RiseSetOptions:
+      type: object
+      description: What the rise/set parameters resolved to
+      properties:
+        disc: { type: string, enum: [upper, center, lower] }
+        refraction: { type: boolean }
+        pressure: { type: number, nullable: true }
+        temp: { type: number, nullable: true }
+        fixed: { type: boolean }
+        horizon: { type: number }
+        twilight: { type: string, nullable: true }
+        dip: { type: boolean }
+        geocentric: { type: boolean }
+        ignore_latitude: { type: boolean }
+    TransitDay:
+      type: object
+      description: One local day of a body. A time is `null` when the event does not happen that day.
+      properties:
+        day_start: { type: number }
+        rise: { type: number, nullable: true }
+        mc: { type: number, nullable: true }
+        set: { type: number, nullable: true }
+        ic: { type: number, nullable: true }
+        alt_min: { type: number, description: Geometric altitude at the lower transit }
+        alt_max: { type: number, description: Geometric altitude at the upper transit }
+    PathEvent:
+      type: object
+      properties:
+        jd: { type: number }
+        type:
+          type: string
+          enum: [mc, set, ic, rise, mc_progress, set_progress, ic_progress, rise_progress]
+          description: The event itself, or a step after it
+        progress: { type: number, description: 'How far through the period that event opened, from 0 to just short of 1' }
+        alt: { type: number, description: Geometric altitude as seen from the place; no refraction is added }
+        azi: { type: number, description: Azimuth from north through east }
+        lng: { type: number, description: Geocentric ecliptic longitude }
+        lat: { type: number }
+        phase: { type: integer, description: 'The Moon only, and only when the Sun is among the bodies: the phase in force' }
+        phase_minutes: { type: number, description: Minutes since that phase began }
+    TransposedHeader:
+      type: object
+      properties:
+        date: { $ref: '#/components/schemas/Moment' }
+        geo: { $ref: '#/components/schemas/Geo' }
+        historic_date: { $ref: '#/components/schemas/Moment' }
+        historic_geo:
+          allOf: [{ $ref: '#/components/schemas/Geo' }]
+          nullable: true
+          description: '`null` in geocentric mode'
+        ps: { $ref: '#/components/schemas/PerspectiveName' }
+        points:
+          allOf: [{ $ref: '#/components/schemas/Angles' }]
+          description: Topocentric mode only
+        historic_points:
+          allOf: [{ $ref: '#/components/schemas/Angles' }]
+          description: Topocentric mode only
+    AspectTarget:
+      type: object
+      properties:
+        angle: { type: number }
+        orb: { type: number }
+    Record:
+      type: object
+      description: One chart to calculate. Other fields are ignored.
+      required: [ref, lat, lng]
+      properties:
+        ref: { type: string, description: The client's identifier, returned with every result. Not checked for uniqueness. }
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+        alt: { type: number, default: 0, description: Metres }
+        dt:
+          type: string
+          description: Date-time `YYYY-MM-DDThh:mm:ss`, with or without a final `Z`. UTC unless `tzo` is given. One of `dt` and `jd` is required.
+        tzo: { type: integer, description: Seconds `dt` is ahead of UTC. Ignored with `jd`. }
+        jd: { type: number, description: Julian Day (UT). Takes precedence over `dt`. }
+        tags:
+          description: Returned with every result. If it is an object, its members can be used by the `tags` filter.
+    RecordList:
+      description: A list of records, bare or under `items`
+      oneOf:
+        - type: array
+          items: { $ref: '#/components/schemas/Record' }
+        - type: object
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Record' }
+    Pair:
+      type: object
+      required: [a, b]
+      properties:
+        a: { $ref: '#/components/schemas/Record' }
+        b: { $ref: '#/components/schemas/Record' }
+    PairList:
+      description: A list of pairs, bare or under `items`
+      oneOf:
+        - type: array
+          items: { $ref: '#/components/schemas/Pair' }
+        - type: object
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Pair' }
+    RecordRef:
+      type: object
+      properties:
+        ref: { type: string }
+        tags: { description: As sent; left out if none were sent }
+    BulkError:
+      type: object
+      description: A record that was left out
+      properties:
+        index: { type: integer, description: Its position in the list, for an item that could not be read at all }
+        row: { type: integer, description: Its row number, from a spreadsheet }
+        ref: { type: string, nullable: true }
+        error: { type: string }
+    BulkCharts:
+      type: object
+      properties:
+        ps: { $ref: '#/components/schemas/PerspectiveName' }
+        sidereal: { type: string, nullable: true, description: Key of the ayanamsha applied, or `null` for tropical longitudes }
+        count: { type: integer }
+        charts:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/RecordRef'
+              - type: object
+                properties:
+                  date: { $ref: '#/components/schemas/ListedMoment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  engine: { $ref: '#/components/schemas/Engine' }
+                  bodies:
+                    type: array
+                    description: Ecliptic positions in the order of `bodies`
+                    items:
+                      allOf:
+                        - type: object
+                          properties:
+                            key: { type: string }
+                        - $ref: '#/components/schemas/Coordinates'
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/BulkError' }
+    BulkAspects:
+      type: object
+      properties:
+        ps: { $ref: '#/components/schemas/PerspectiveName' }
+        sidereal: { type: string, nullable: true }
+        bodies:
+          type: array
+          description: The bodies taken from chart A
+          items: { type: string }
+        bodies2:
+          type: array
+          description: The bodies taken from chart B
+          items: { type: string }
+        targets:
+          type: array
+          items: { $ref: '#/components/schemas/AspectTarget' }
+        progressed:
+          type: object
+          description: 'Only with `prog`: the `date` progressed to, and whether `a` and `b` are `progressed` or `natal`'
+          additionalProperties: true
+        source:
+          allOf: [{ $ref: '#/components/schemas/RecordRef' }]
+          description: One-to-many only
+        count: { type: integer }
+        matches:
+          type: array
+          description: Only the records, or pairs, with at least one aspect, in the order of the request
+          items:
+            type: object
+            properties:
+              ref: { type: string, description: 'One-to-many: the matching target' }
+              tags: {}
+              a:
+                allOf: [{ $ref: '#/components/schemas/RecordRef' }]
+                description: 'Pairs and many-to-many: the record taken as chart A'
+              b:
+                allOf: [{ $ref: '#/components/schemas/RecordRef' }]
+                description: 'Pairs and many-to-many: the record taken as chart B'
+              closest: { type: number, description: The smallest `divergence` among the aspects, for ranking }
+              aspects:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    a: { type: string, description: Body key of chart A }
+                    b: { type: string, description: Body key of chart B }
+                    lng_a: { type: number }
+                    lng_b: { type: number }
+                    aspect: { type: number }
+                    orb: { type: number }
+                    divergence: { type: number, description: Degrees from exact }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/BulkError' }
+    SheetUpload:
+      type: object
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: The spreadsheet (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv` or `.tsv`), up to 2 MB unless the server sets another limit. Its name must carry the extension.
+        mapping:
+          type: string
+          description: JSON saying which column feeds each field (see `SheetMapping`). Without one, the columns are guessed from their names.
+    SheetMapping:
+      type: object
+      description: |
+        Which column feeds each field. A column is named by its key: the header in snake
+        case, so "Birth Date" is `birth_date`. Give either `record` (or `a` and `b` for
+        pairs), field to column, or `columns`, column to field.
+      properties:
+        sheet:
+          description: The worksheet, by name or by position from 0. The first by default.
+          oneOf: [{ type: string }, { type: integer }]
+        header_row: { type: integer, default: 1, description: The row with the column headers, counted from 1 }
+        date_order: { type: string, enum: [dmy, mdy, auto], description: How `03/04/1999` is read. Worked out from the column's own dates by default. }
+        decimal_comma: { type: boolean, description: Read every comma in a number as a decimal one }
+        tzo: { type: integer, description: 'The offset from UTC, in seconds, of every time that has none of its own' }
+        source_row: { type: integer, description: 'One-to-many: the sheet row holding the source' }
+        record: { $ref: '#/components/schemas/SheetRecordMapping' }
+        a: { $ref: '#/components/schemas/SheetRecordMapping' }
+        b: { $ref: '#/components/schemas/SheetRecordMapping' }
+        columns:
+          type: object
+          description: |
+            Column to field: `ref` (or `name`), `dt`, `date`, `time`, `jd`, `offset`,
+            `offset_min`, `tzo`, `lat`, `lng`, `latlng`, `alt`, `tags.x` or `tags.x[]` for a
+            list; after `a.` or `b.` for a pair. A date or time column can say how it is
+            written by giving an object: `{ "field": "date", "format": "mdy" }`.
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: object
+                properties:
+                  field: { type: string }
+                  format: { type: string, enum: [dmy, mdy, ymd, decimal] }
+    SheetRecordMapping:
+      type: object
+      description: The column that holds each field of a record. A record needs a moment (`dt`, `date` or `jd`) and a place (`lat` and `lng`, or `latlng`).
+      properties:
+        ref: { type: string, description: 'The record''s name or id. Without one, a record is named after its row: `row-7`' }
+        dt: { type: string, description: Date and time together }
+        date: { type: string }
+        time: { type: string }
+        jd: { type: string }
+        offset: { type: string, description: Hours the written time is ahead of UTC }
+        offset_min: { type: string, description: The same in minutes }
+        tzo: { type: string, description: The same in seconds }
+        lat: { type: string }
+        lng: { type: string }
+        latlng: { type: string, description: Both in one column }
+        alt: { type: string }
+        date_order: { type: string, enum: [dmy, mdy, ymd] }
+        time_format: { type: string, enum: [decimal] }
+        tags:
+          type: object
+          description: 'Tag name to column, or to `{ "column": "interests", "split": "," }` for a list'
+          additionalProperties: true
+    SheetReport:
+      type: object
+      properties:
+        sheet:
+          type: object
+          description: What was read from the file
+          properties:
+            rows: { type: integer, description: Rows read }
+            used: { type: integer }
+            blank: { type: integer }
+          additionalProperties: true
