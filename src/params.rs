@@ -97,6 +97,13 @@ pub struct Params {
     /// Adds each body's phenomena to its extended position, under `pheno`.
     #[serde(default, deserialize_with = "flag")]
     pub pheno: Option<bool>,
+    /// `/timeline`: `1` to place each sample among the body's stations and list them, with
+    /// the shadows of each retrograde.
+    #[serde(default, deserialize_with = "flag")]
+    pub stations: Option<bool>,
+    /// `/timeline`: how many times a day the phenomena are worked out before they are
+    /// interpolated to the samples.
+    pub pheno_pd: Option<f64>,
     #[serde(default, deserialize_with = "flag")]
     pub geoc: Option<bool>,
     /// Rise/set: `1` to ignore the body's ecliptic latitude.

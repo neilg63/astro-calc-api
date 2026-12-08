@@ -903,6 +903,49 @@ async fn events_and_series() {
     assert_eq!((f(&v["date"]["jd"]), f(&v["start_date"]["jd"]), f(&v["end_date"]["jd"])), (JD, JD, JD + 3.0));
     assert_eq!((v["start_date"]["utc"].as_str(), v["end_date"]["utc"].as_str()), (Some("1996-01-12T11:25:00Z"), Some("1996-01-15T11:25:00Z")));
     assert_eq!(v["end_date"]["unix"], 821_445_900 + 3 * 86_400);
+    // Stations and phenomena on request: Mercury's retrograde of October 2026, with its shadows.
+    let start = 2_461_311.5; // 2026-09-28
+    let v = ok(&s, &format!("/timeline?jd={start}&bodies=me,su&days=70&pd=4&stations=1&pheno=1")).await;
+    let mercury = &v["bodies"][0];
+    let events: Vec<(&str, f64)> = mercury["stations"].as_array().unwrap().iter().map(|e| (e["type"].as_str().unwrap(), f(&e["jd"]) - start)).collect();
+    let types: Vec<&str> = events.iter().map(|e| e.0).collect();
+    assert_eq!(types, ["shadow-start", "retro-start", "retro-peak", "retro-end", "shadow-end"]);
+    // 4 October, 24 October, 13 November and 30 November.
+    for (n, day) in [(0, 6.38), (1, 26.30), (3, 46.66), (4, 63.26)] {
+        assert!((events[n].1 - day).abs() < 0.01, "{events:?}");
+    }
+    // Each shadow ends at the degree of the station across the loop.
+    let lng = |n: usize| f(&mercury["stations"][n]["lng"]);
+    assert!((lng(0) - lng(3)).abs() < 1e-5 && (lng(4) - lng(1)).abs() < 1e-5);
+    let items = mercury["items"].as_array().unwrap();
+    let state = |day: usize| (items[day * 4]["retrograde"].as_bool(), items[day * 4]["station"]["last"].as_str(), items[day * 4]["station"]["shadow"].as_str());
+    assert_eq!(state(0), (Some(false), Some("peak"), None));
+    assert_eq!(state(20), (Some(false), Some("peak"), Some("pre")));
+    assert_eq!(state(30), (Some(true), Some("retro-start"), None));
+    assert_eq!(state(50), (Some(false), Some("retro-end"), Some("post")));
+    assert_eq!(state(65), (Some(false), Some("retro-end"), None));
+    assert!((f(&items[80]["station"]["days_until"]) - (events[1].1 - 20.0)).abs() < 1e-6);
+    // The phenomena are interpolated, and close to those worked out for the moment itself.
+    for n in [3, 101, 149, 151, 277] {
+        let exact = &ok(&s, &format!("/pheno?jd={}&bodies=me", f(&items[n]["jd"]))).await["bodies"][0];
+        let found = &items[n]["pheno"];
+        assert!((f(&found["elongation"]).abs() - f(&exact["elongation"])).abs() < 1e-3, "{found} {exact}");
+        assert!((f(&found["illuminated"]) - f(&exact["illuminated"])).abs() < 1e-5 && (f(&found["magnitude"]) - f(&exact["magnitude"])).abs() < 0.02);
+        assert!((f(&found["diameter"]) - f(&exact["diameter"])).abs() < 1e-7);
+    }
+    // An evening object before the inferior conjunction of 4 November, a morning one after.
+    assert!(f(&items[100]["pheno"]["elongation"]) > 0.0 && f(&items[200]["pheno"]["elongation"]) < 0.0);
+    // The Sun has phenomena but no stations; without the options an item has neither.
+    let sun = &v["bodies"][1];
+    assert!(sun.get("stations").is_none() && sun["items"][0].get("station").is_none() && sun["items"][0]["pheno"]["diameter"].is_number());
+    let plain = ok(&s, &format!("/timeline?jd={start}&bodies=me&days=2")).await;
+    assert!(plain["bodies"][0].get("stations").is_none() && plain["bodies"][0]["items"][0].get("pheno").is_none());
+    // In a combined view they go with the Earth's block; from the Sun alone there are none.
+    let both = ok(&s, &format!("/timeline?jd={start}&bodies=me&days=10&ps=hg&stations=1&pheno=1&df=iso")).await;
+    let item = &both["bodies"][0]["items"][0];
+    assert!(item["geo"]["station"].is_object() && item["geo"]["pheno"].is_object() && item["helio"].get("station").is_none());
+    assert!(both["bodies"][0]["stations"][0]["utc"].is_string() && both["bodies"][0]["stations"][0].get("jd").is_none());
+    assert_eq!(get(&s, &format!("/timeline?jd={start}&bodies=me&days=2&ps=helio&stations=1")).await.0, StatusCode::BAD_REQUEST);
     // `years` is the same series over a longer span: one sample a day, and the same fields.
     let v = ok(&s, &format!("/timeline?jd={JD}&bodies=su&years=2")).await;
     let sun = v["bodies"][0]["items"].as_array().unwrap();

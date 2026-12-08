@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::error::ApiError;
+use crate::motion::{self, Motion, PhenoTrack};
 use crate::nakshatra::Nakshatra;
 use crate::params::{HouseChoice, Params, Q, perspective_key};
 use crate::reply::Json;
@@ -442,7 +443,20 @@ pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
         return Err(ApiError::bad("pd must be positive"));
     }
     let span = q.span_days()?.ok_or_else(|| ApiError::bad("days or years is required"))?;
-    if (span * per).ceil().max(1.0) * (bodies.len() * views.len()) as f64 > MAX_SAMPLES {
+    // Stations and phenomena are those seen from the Earth, and go with that view's samples.
+    let (with_stations, with_pheno) = (q.stations == Some(true), q.pheno == Some(true));
+    let host = views.iter().copied().find(|v| v.is_earth_based());
+    if (with_stations || with_pheno) && host.is_none() {
+        return Err(ApiError::bad("stations and pheno need a view from the Earth (ps=geo or ps=topo)"));
+    }
+    let pheno_per = q.pheno_pd.unwrap_or(0.0);
+    if q.pheno_pd.is_some() && !(pheno_per.is_finite() && pheno_per > 0.0) {
+        return Err(ApiError::bad("pheno_pd must be positive"));
+    }
+    // The phenomena are worked out no more often than the samples are taken.
+    let pheno_step = |body: Body| (if pheno_per > 0.0 { 1.0 / pheno_per } else { motion::pheno_step(body) }).max(1.0 / per);
+    let pheno_samples: usize = if with_pheno { bodies.iter().map(|b| motion::pheno_nodes(span, pheno_step(*b))).sum() } else { 0 };
+    if (span * per).ceil().max(1.0) * (bodies.len() * views.len()) as f64 + pheno_samples as f64 > MAX_SAMPLES {
         return Err(ApiError::bad(format!("too many samples; the limit is {MAX_SAMPLES} positions per request")));
     }
     let interval = 1.0 / per;
@@ -450,18 +464,49 @@ pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
     // A long series is CPU work: keep it off the async threads. One run for each perspective,
     // over the bodies that can be seen from it.
     let (worker, wanted) = (app.clone(), bodies.clone());
-    let runs = tokio::task::spawn_blocking(move || {
-        views
+    let steps: Vec<f64> = bodies.iter().map(|b| pheno_step(*b)).collect();
+    let (runs, extras) = tokio::task::spawn_blocking(move || {
+        let runs = views
             .iter()
             .map(|view| {
                 let visible: Vec<Body> = wanted.iter().copied().filter(|b| seen_from(*b, *view)).collect();
                 worker.eph.calc_progress_positions(&visible, jd, span, interval, geo, cs, *view).map(|sets| (*view, sets))
             })
-            .collect::<Result<Vec<_>, _>>()
+            .collect::<Result<Vec<_>, _>>()?;
+        let (start, end) = (jd.value(), jd.value() + span);
+        let extras = wanted
+            .iter()
+            .zip(&steps)
+            .map(|(body, step)| {
+                let seen = *body != Body::Earth;
+                let stations = if with_stations && seen && motion::has_stations(*body) { Some(Motion::find(&worker, *body, start, end)?) } else { None };
+                let pheno = if with_pheno && seen { PhenoTrack::find(&worker, *body, start, end, *step)? } else { None };
+                Ok((stations, pheno))
+            })
+            .collect::<Result<Vec<_>, astro_calc_core::CalcError>>()?;
+        Ok::<_, astro_calc_core::CalcError>((runs, extras))
     })
     .await
     .map_err(|e| ApiError { status: axum::http::StatusCode::INTERNAL_SERVER_ERROR, message: e.to_string() })??;
     let block = |item: &astro_calc_core::BodyJdPos, view: Perspective| keyless(body_json(&item.pos, cs, view, sid));
+    // The stations and phenomena of a body at a sample, added to its block for the Earth.
+    let extend = |n: usize, at: f64, into: &mut Value| {
+        let (stations, pheno) = &extras[n];
+        if let Some(motion) = stations {
+            into["retrograde"] = json!(motion.retrograde(at));
+            into["station"] = motion.state(at);
+        }
+        if let Some(track) = pheno {
+            into["pheno"] = track.at(at);
+        }
+    };
+    let listed = |n: usize, mut body: Value| {
+        if let Some(motion) = &extras[n].0 {
+            body["stations"] = json!(motion.list(sid));
+        }
+        body
+    };
+    let index = |body: Body| bodies.iter().position(|b| *b == body).unwrap_or_default();
     let series: Vec<Value> = match &combined {
         // One perspective: each item is the position itself, with its Julian Day.
         None => runs[0]
@@ -474,10 +519,11 @@ pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
                     .map(|item| {
                         let mut v = block(item, ps);
                         v["jd"] = json!(item.jd.value());
+                        extend(index(set.body), item.jd.value(), &mut v);
                         v
                     })
                     .collect();
-                json!({ "key": set.body.to_string(), "items": items })
+                listed(index(set.body), json!({ "key": set.body.to_string(), "items": items }))
             })
             .collect(),
         // Several: each item has the Julian Day and one block for each perspective.
@@ -489,9 +535,19 @@ pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
                 let items: Vec<Value> = times
                     .iter()
                     .enumerate()
-                    .map(|(n, at)| combined.nest(json!({ "jd": at.jd.value() }), |i, view| sets[i].map(|s| block(&s.items[n], view))))
+                    .map(|(n, at)| {
+                        combined.nest(json!({ "jd": at.jd.value() }), |i, view| {
+                            sets[i].map(|s| {
+                                let mut v = block(&s.items[n], view);
+                                if Some(view) == host {
+                                    extend(index(*body), at.jd.value(), &mut v);
+                                }
+                                v
+                            })
+                        })
+                    })
                     .collect();
-                json!({ "key": body.to_string(), "items": items })
+                listed(index(*body), json!({ "key": body.to_string(), "items": items }))
             })
             .collect(),
     };

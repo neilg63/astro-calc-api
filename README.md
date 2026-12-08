@@ -77,6 +77,8 @@ rise and set times and the Indian day.
 | `hsys` | House system letters, comma-separated (`P,K,W`), or `all`. Default `W`. `G` gives the 36 Gauquelin sectors. |
 | `num`, `before` | How many items to return, and how many preceding the date. |
 | `pd` | Samples per day in `/timeline`. Default 1. |
+| `stations`, `pheno` | `1` or `true` adds each body's stations, or its phenomena, to `/timeline`; see below. |
+| `pheno_pd` | How many times a day `/timeline` works the phenomena out before interpolating them. Default 1; 4 for Mercury and 8 for the Moon. |
 | `aspects` | Aspect definitions as `angle:orb` pairs: `0:8,60:6,90:8`. |
 | `orb` | One orb for the default aspects (conjunction, sextile, square, trine, opposition). |
 
@@ -278,6 +280,30 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 `years` is shorthand for that many years of 365.24219 days, rounded up to a whole number
 of days: `years=2` is `days=731`. Each item has the Julian Day as `jd` and the same
 position fields whichever is used; `span` is always in days.
+
+Two options add to a `/timeline` seen from the Earth (`ps=geo`, `ps=topo` or a combined
+key, where they go in the block for the Earth):
+
+- `stations=1` places every sample of a planet or minor body among its stations. Each item
+  gains `retrograde` and a `station` object: the `last` station and the `days_ago` it
+  fell, the `next` one and the `days_until` it, and the `shadow` the moment lies in, which
+  is `pre` from the day the body first reaches the degree it will later turn direct at
+  until it turns retrograde, `post` from the day it turns direct until it regains the
+  degree it turned back at, and `null` otherwise. The body also gets a `stations` list
+  beside its `items`: the stations within the span as in `/stations`, each with its `lng`,
+  and with two more types, `shadow-start` and `shadow-end`. A retrograde whose shadow
+  touches the span is listed whole, so some of its events may fall outside the span.
+  Bodies that never station (the Sun, the Moon, the lunar points) are left as they are.
+- `pheno=1` adds a `pheno` object to every item of a body that has phenomena:
+  `illuminated`, `elongation`, `diameter` and `magnitude`. Here `elongation` is signed:
+  positive east of the Sun (an evening object), negative west of it. The phenomena are
+  geocentric. They are worked out at a coarser step than the samples and interpolated, and
+  agree with `/pheno` to about 0.001° in elongation, a millionth in the illuminated
+  fraction and 0.02 in magnitude. `/pheno` gives the exact values for one moment.
+
+```sh
+curl 'http://127.0.0.1:8087/timeline?dt=2026-09-28&bodies=me&days=70&pd=4&stations=1&pheno=1&df=iso'
+```
 
 Responses that cover a span of time (`/timeline`, `/ascendant-timeline`, `/rise-sets`,
 `/stations`, `/moon-phases` and `/tithis`) carry three dates: `date`, the moment asked

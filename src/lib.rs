@@ -8,6 +8,7 @@ pub mod config;
 mod dasha;
 pub mod error;
 pub mod handlers;
+mod motion;
 mod nakshatra;
 pub mod params;
 pub mod reply;
