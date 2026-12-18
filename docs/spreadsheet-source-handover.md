@@ -4,7 +4,7 @@ How to let `astro-calc-api` take a spreadsheet where it now takes a JSON list, u
 [`spreadsheet-to-json`](https://crates.io/crates/spreadsheet-to-json) crate (0.5.3 at the
 time of writing).
 
-Status: **built, 2026-11-29**, as `src/sheet.rs` with a preview endpoint and a `…/sheet` twin of
+Status: **built, 2026-11-29**, as `src/handlers/sheet.rs` (with `src/models/mapping.rs` and `src/models/sheet.rs`) with a preview endpoint and a `…/sheet` twin of
 each bulk endpoint; see "Spreadsheets as the source" in the README. It departs from these
 notes in one way: rows are read flat and fitted to the schema in this project, so that fields
 can be combined or split, and dates go through `fuzzy-datetime` directly. What follows is the
@@ -31,7 +31,7 @@ person_a_name, person_a_dob, person_a_pob, person_a_gender, person_b_name, perso
 
 The difference from `spreadsheet-api` is the direction of the mapping. There the sheet
 decides the output and the user tidies it. Here **the schema is fixed** (`Record`, `Pair`
-in `src/bulk.rs`) and the columns have to be fitted to it, usually with one level of
+in `src/models/record.rs`) and the columns have to be fitted to it, usually with one level of
 nesting (`a.…`, `b.…`).
 
 ## 2. Approach
@@ -294,7 +294,7 @@ will hit:
 
 ## 8. Where to look
 
-- This project: `src/bulk.rs` (`Record`, `Pair`, `list_items`, `parse_items`).
+- This project: `src/models/record.rs` (`Record`, `Pair`) and `src/handlers/bulk.rs` (`list_items`, `parse_items`).
 - The crate: `Column`, `KeySegment`, `Format`, `EmptyOutput` and `OptionSet` in
   `src/options.rs` and `src/key_segment.rs`; its README lists the format strings
   (`text`, `int`, `float`, `d0`–`d8`, `date`, `datetime`, `ds`, `truthy`, `float[](,)`).

@@ -38,10 +38,12 @@ dependencies = [
  "axum",
  "chrono",
  "dotenvy",
+ "futures-core",
  "fuzzy-datetime",
  "http-body-util",
  "is-truthy",
  "julian_day_converter",
+ "rotary-add",
  "serde",
  "serde_json",
  "spreadsheet-to-json",
@@ -812,6 +814,12 @@ name = "ring360"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7f50964a764c83bd2a5349acc9a0efdd41560a1fb1d653adba7d1782f73f163"
+
+[[package]]
+name = "rotary-add"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0696f35172f9dc0a41ee2e4904494f8c9e14006293281fcd5d59bb17272a1c33"
 
 [[package]]
 name = "rustversion"

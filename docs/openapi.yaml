@@ -95,7 +95,6 @@ paths:
                       type: object
                       properties:
                         key: { type: string, example: su }
-                        name: { type: string, example: Sun }
                         available:
                           type: boolean
                           description: Whether the ephemeris files loaded can place it
@@ -683,7 +682,6 @@ paths:
                       type: object
                       properties:
                         system: { type: string, example: P }
-                        name: { type: string, example: Placidus }
                         cusps:
                           type: array
                           items: { type: number }
@@ -1255,7 +1253,6 @@ paths:
                         key: { type: string }
                         lng: { type: number, description: Sidereal longitude }
                         num: { type: integer, minimum: 1, maximum: 27 }
-                        name: { type: string, example: Hasta }
                         pada: { type: integer, minimum: 1, maximum: 4 }
                         lord: { type: string, description: 'Key of its ruler in Vimshottari order', example: mo }
                         degrees: { type: number, description: 'How far into it the longitude is' }
@@ -1316,7 +1313,6 @@ paths:
                                 type: object
                                 properties:
                                   num: { type: integer }
-                                  name: { type: string }
                                   lord: { type: string }
                                   start_jd: { type: number, description: When the body enters it; each ends where the next begins }
                                   direct: { type: boolean, description: '`false` where the body enters it moving backwards' }
@@ -1387,7 +1383,6 @@ paths:
                     type: object
                     properties:
                       key: { type: string }
-                      name: { type: string }
                       lng: { type: number, description: Sidereal longitude }
                       nakshatra: { type: integer }
                       scheme: { type: integer, enum: [27, 28] }
@@ -1437,11 +1432,7 @@ paths:
                     items: { $ref: '#/components/schemas/DashaSystem' }
                   seeds:
                     type: array
-                    items:
-                      type: object
-                      properties:
-                        key: { type: string }
-                        name: { type: string }
+                    items: { type: string, example: mo }
 
   /indian-day:
     get:
@@ -1579,19 +1570,18 @@ paths:
                       type: object
                       properties:
                         key: { type: string, example: gulika }
-                        name: { type: string }
                         lord: { type: string }
                         part: { type: integer, minimum: 1, maximum: 8 }
                         date: { $ref: '#/components/schemas/ListedMoment' }
                         lng: { type: number }
                   lagnas:
                     type: array
-                    items: { $ref: '#/components/schemas/NamedPoint' }
+                    items: { $ref: '#/components/schemas/KeyedPoint' }
                   sphutas:
                     type: array
                     items:
                       allOf:
-                        - $ref: '#/components/schemas/NamedPoint'
+                        - $ref: '#/components/schemas/KeyedPoint'
                         - type: object
                           properties:
                             nakshatra:
@@ -1599,7 +1589,6 @@ paths:
                               description: The yogi and avayogi sphutas only
                               properties:
                                 num: { type: integer }
-                                name: { type: string }
                                 lord: { type: string }
                             lord: { type: string }
                   santana_tithi: { type: integer, minimum: 1, maximum: 30 }
@@ -1654,7 +1643,7 @@ paths:
                   ascendant: { type: number }
                   lots:
                     type: array
-                    items: { $ref: '#/components/schemas/NamedPoint' }
+                    items: { $ref: '#/components/schemas/KeyedPoint' }
         '400': { $ref: '#/components/responses/BadRequest' }
 
   /pheno:
@@ -1739,7 +1728,7 @@ paths:
                         b: { type: string }
                         aspect: { type: number, description: The angle matched }
                         orb: { type: number }
-                        divergence: { type: number, description: Degrees from exact }
+                        divergence: { type: number, description: 'Degrees from exact, signed: the separation less the aspect, so negative when the two are closer together than the exact angle' }
                         separation: { type: number, description: The angle between the two bodies }
         '400': { $ref: '#/components/responses/BadRequest' }
 
@@ -2467,7 +2456,6 @@ components:
       type: object
       properties:
         key: { type: string, example: lh }
-        name: { type: string, example: lahiri }
         value: { type: number, description: Degrees at the date }
     AyanamshaOrNull:
       allOf: [{ $ref: '#/components/schemas/Ayanamsha' }]
@@ -2663,16 +2651,15 @@ components:
       type: object
       properties:
         num: { type: integer, minimum: 1, maximum: 30 }
-        paksha: { type: string, enum: [Shukla, Krishna] }
+        paksha: { type: string, enum: [shukla, krishna] }
         day: { type: integer, minimum: 1, maximum: 15 }
-        name: { type: string, example: Saptami }
         phase: { type: integer, enum: [1, 2, 3, 4], description: The Moon phase in force as it begins }
         phase_offset: { type: integer, minimum: 0, maximum: 14, description: How many karanas into that phase it begins }
     Karana:
       type: object
       properties:
         num: { type: integer, minimum: 1, maximum: 60 }
-        name: { type: string, example: Vishti }
+        key: { type: string, example: vishti }
         tithi: { type: integer }
         half: { type: integer, enum: [1, 2] }
         phase: { type: integer, enum: [1, 2, 3, 4] }
@@ -2682,17 +2669,16 @@ components:
       properties:
         jd: { type: number, description: When it begins }
         lng: { type: number, description: The Moon's longitude as it begins }
-    NamedPoint:
+    KeyedPoint:
       type: object
+      description: A calculated longitude identified by its key alone. Display names are left to the client.
       properties:
-        key: { type: string }
-        name: { type: string }
+        key: { type: string, example: sri_lagna }
         lng: { type: number }
     DashaSystem:
       type: object
       properties:
         key: { type: string, example: vimshottari }
-        name: { type: string }
         base_years: { type: number }
         scheme: { type: integer, enum: [27, 28], description: Nakshatras counted; 28 includes Abhijit as the 22nd }
         levels: { type: integer }
@@ -2897,7 +2883,7 @@ components:
               b:
                 allOf: [{ $ref: '#/components/schemas/RecordRef' }]
                 description: 'Pairs and many-to-many: the record taken as chart B'
-              closest: { type: number, description: The smallest `divergence` among the aspects, for ranking }
+              closest: { type: number, description: 'The smallest `divergence` among the aspects, without its sign, for ranking' }
               aspects:
                 type: array
                 items:
@@ -2909,7 +2895,7 @@ components:
                     lng_b: { type: number }
                     aspect: { type: number }
                     orb: { type: number }
-                    divergence: { type: number, description: Degrees from exact }
+                    divergence: { type: number, description: 'Degrees from exact, signed: the separation less the aspect, so negative when the two are closer together than the exact angle' }
         errors:
           type: array
           items: { $ref: '#/components/schemas/BulkError' }

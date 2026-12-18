@@ -404,7 +404,7 @@ async fn chart_endpoints() {
     // The 36 sectors run clockwise from the ascendant; every third cusp is a Placidus cusp.
     let v = ok(&s, &format!("/houses?{q}&hsys=g,P")).await;
     let (sectors, placidus) = (v["sets"][0]["cusps"].as_array().unwrap(), v["sets"][1]["cusps"].as_array().unwrap());
-    assert_eq!((v["sets"][0]["system"].as_str(), v["sets"][0]["name"].as_str()), (Some("G"), Some("Gauquelin Sectors")));
+    assert_eq!((v["sets"][0]["system"].as_str(), v["sets"][0].get("name")), (Some("G"), None));
     assert_eq!((sectors.len(), placidus.len()), (36, 12));
     let core = gauquelin_sectors(JD, geo);
     for i in 0..36 {
@@ -817,7 +817,7 @@ async fn events_and_series() {
         assert!([8, 23].contains(&within["num"].as_u64().unwrap()), "{quarter}");
     }
     let new = tithis.iter().find(|t| t["num"] == 1).unwrap();
-    assert_eq!((new["paksha"].as_str(), new["name"].as_str(), new["day"].as_u64()), (Some("Shukla"), Some("Pratipada"), Some(1)));
+    assert_eq!((new["paksha"].as_str(), new.get("name"), new["day"].as_u64()), (Some("shukla"), None, Some(1)));
     let week = ok(&s, &format!("/tithis?jd={JD}&days=7")).await;
     assert!((7..=9).contains(&week["tithis"].as_array().unwrap().len()));
     assert_eq!(ok(&s, &format!("/tithis?jd={JD}&num=3")).await["tithis"].as_array().unwrap().len(), 3);
@@ -844,7 +844,7 @@ async fn events_and_series() {
     assert_eq!((moon["key"].as_str(), moon["num"].as_u64()), (Some("mo"), Some((want / span) as u64 + 1)));
     assert!((f(&moon["degrees"]) - want % span).abs() < 1e-9 && (f(&moon["fraction"]) - (want % span) / span).abs() < 1e-9);
     assert_eq!(moon["pada"].as_u64(), Some((want * 0.3) as u64 % 4 + 1));
-    assert!(moon["name"].is_string() && moon["lord"].is_string());
+    assert!(moon.get("name").is_none() && moon["lord"].is_string());
     // The Moon's stay: about a day, round the date, in the same nakshatra from end to end.
     let (start, end) = (f(&moon["start_jd"]), f(&moon["end_jd"]));
     assert!(start <= JD && JD < end && (0.8..1.2).contains(&(end - start)), "{start} {end}");
@@ -862,7 +862,7 @@ async fn events_and_series() {
     assert!(listing["date"]["jd"].is_number() && close(f(&listing["start_date"]["jd"]), JD) && listing["end_date"].is_null());
     let items = listing["bodies"][0]["items"].as_array().unwrap();
     assert_eq!(items.len(), 27);
-    assert_eq!((&items[0]["num"], &items[0]["name"], &items[0]["lord"]), (&moon["num"], &moon["name"], &moon["lord"]));
+    assert_eq!((&items[0]["num"], &items[0]["lord"]), (&moon["num"], &moon["lord"]));
     assert!((f(&items[0]["start_jd"]) - start).abs() < 1e-6 && (f(&items[1]["start_jd"]) - end).abs() < 1e-6);
     for pair in items.windows(2) {
         assert_eq!(pair[1]["num"].as_u64(), Some(pair[0]["num"].as_u64().unwrap() % 27 + 1));
@@ -984,7 +984,9 @@ async fn events_and_series() {
     assert_eq!(got.len(), expected.len(), "{got:?} vs {expected:?}");
     for (g, e) in got.iter().zip(&expected) {
         assert_eq!((g["a"].as_str().unwrap(), g["b"].as_str().unwrap(), f(&g["aspect"])), (e.0.as_str(), e.1.as_str(), e.2));
-        assert!((f(&g["divergence"]) - e.3).abs() < 1e-9);
+        assert!((f(&g["divergence"]).abs() - e.3).abs() < 1e-9);
+        // Signed: negative when the bodies are closer together than the exact aspect.
+        assert!((f(&g["divergence"]) - (f(&g["separation"]) - e.2)).abs() < 1e-9);
     }
     assert_eq!(ok(&s, &format!("/aspects?jd={JD}&orb=3")).await["targets"][0]["orb"], 3.0);
 }
@@ -1142,7 +1144,10 @@ async fn bulk_aspect_searches_return_only_matches() {
         assert!(m["ref"].as_str().unwrap().starts_with("Person") && m["tags"]["sex"].is_string());
         for a in m["aspects"].as_array().unwrap() {
             assert_eq!((a["a"].as_str(), f(&a["aspect"])), (Some("ma"), 150.0));
-            assert!(f(&a["divergence"]) <= 2.0167);
+            assert!(f(&a["divergence"]).abs() <= 2.0167);
+            // Signed: negative when the bodies are closer together than the exact aspect.
+            let gap = (f(&a["lng_b"]) - f(&a["lng_a"])).rem_euclid(360.0);
+            assert!((f(&a["divergence"]) - (gap.min(360.0 - gap) - 150.0)).abs() < 1e-9, "{a}");
         }
         assert!(f(&m["closest"]) <= 2.0167);
     }
@@ -1223,6 +1228,10 @@ async fn upagrahas_lagnas_and_sphutas() {
     assert!(same(lng("sphutas", "bhrgu_bindu"), (mo + ra) / 2.0));
     assert_eq!(item("sphutas", "yogi_sphuta")["lord"], item("sphutas", "yogi_sphuta")["nakshatra"]["lord"]);
     assert!(item("sphutas", "bija_sphuta").get("lord").is_none());
+    // Keys alone identify the points: display names are the client's to supply.
+    for list in ["upagrahas", "lagnas", "sphutas"] {
+        assert!(v[list].as_array().unwrap().iter().all(|p| p.get("name").is_none() && p["key"].is_string()));
+    }
 
     // The lagnas start from the Sun at sunrise and keep pace with the day.
     let (sunrise_sun, progress) = (f(&src["sun_at_sunrise"]), f(&v["day"]["progress"]));

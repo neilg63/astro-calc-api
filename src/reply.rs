@@ -7,14 +7,16 @@
 //! the one form asked for. The dates that head an answer (`date`, `start_date`, `end_date`
 //! and the like) stay whole.
 
+use astro_calc_core::JdUt;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde_json::Value;
+use chrono::SecondsFormat;
+use julian_day_converter::{julian_day_to_datetime, julian_day_to_unixtime};
+use serde_json::{Value, json};
 
 use crate::error::ApiError;
-use crate::handlers::moment;
 
 /// How the times of a response are written, as `df` asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -105,6 +107,28 @@ fn write(v: &mut Value, format: TimeFormat, listed: bool) {
         }
         _ => {}
     }
+}
+
+/// A moment as Julian Day, ISO UTC string and Unix seconds: the one place a date object is
+/// rendered, so every date in every response is converted the same way.
+pub fn moment(jd: f64) -> Value {
+    let utc = julian_day_to_datetime(jd).ok().map(|d| d.and_utc().to_rfc3339_opts(SecondsFormat::Secs, true));
+    json!({ "jd": jd, "utc": utc, "unix": julian_day_to_unixtime(jd) })
+}
+
+/// [`moment`], or null without one.
+pub fn opt_moment(jd: Option<JdUt>) -> Value {
+    jd.map_or(Value::Null, |t| moment(t.value()))
+}
+
+/// Adds the dates of a request over a span of time to its response: the moment asked about
+/// as `date`, and the two ends of the span as `start_date` and `end_date`. An open-ended
+/// span has a `null` `end_date`.
+pub fn with_dates(mut response: Value, jd: JdUt, start: f64, end: Option<f64>) -> Value {
+    response["date"] = moment(jd.value());
+    response["start_date"] = moment(start);
+    response["end_date"] = end.map_or(Value::Null, moment);
+    response
 }
 
 /// A JSON answer, held as a value until [`format_times`] writes it out.

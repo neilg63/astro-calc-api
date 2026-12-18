@@ -397,15 +397,14 @@ date (`dt2`, `jd2`, `days` or `years`). Each item has the moment (`jd`, or as `d
 | Field | Meaning |
 |---|---|
 | `num` | 1 to 30, from the new moon |
-| `paksha` | `Shukla` (waxing, 1 to 15) or `Krishna` (waning, 16 to 30) |
+| `paksha` | `shukla` (waxing, 1 to 15) or `krishna` (waning, 16 to 30) |
 | `day` | The day within the paksha, 1 to 15 |
-| `name` | Pratipada to Chaturdashi, then Purnima (15) or Amavasya (30) |
 | `phase` | The Moon phase in force as it begins: 1 from the new moon, 2 from the first quarter, 3 from the full moon, 4 from the last quarter |
 | `phase_offset` | How many karanas (half tithis) into that phase it begins, 0 to 14: 0 for the 1st and the 16th, which begin at the new and the full moon. It rises by 2 from one tithi to the next: 0, 2 … 14 for tithis 1 to 8, then 1, 3 … 13 for tithis 9 to 15 |
 | `lng` | The Moon's ecliptic longitude as it begins: tropical, or sidereal when `aya` names an ayanamsha |
 
 With `karanas=1` the list is of karanas instead, the sixty halves of the tithis, in a
-`karanas` array: `num` (1 to 60), `name`, `tithi`, `half` (1 or 2), `lng`, `phase` and
+`karanas` array: `num` (1 to 60), `key` (`bava` to `kimstughna`), `tithi`, `half` (1 or 2), `lng`, `phase` and
 `phase_offset`, which here counts 0 to 14 within each phase: it is 0 for the 1st, 16th, 31st
 and 46th karanas, which begin at the new moon, first quarter, full moon and last quarter.
 
@@ -432,7 +431,6 @@ when a place is given. Each item has the body's `key`, its sidereal `lng`, and:
 | Field | Meaning |
 |---|---|
 | `num` | 1 (Ashwini) to 27 (Revati) |
-| `name` | The nakshatra's name |
 | `pada` | The quarter within it, 1 to 4 |
 | `lord` | The key of its ruler in Vimshottari order: `ke`, `ve`, `su`, `mo`, `ma`, `ra`, `ju`, `sa`, `me`, three times round |
 | `degrees` | How far into it the longitude is, from 0 up to 13°20′ |
@@ -457,7 +455,7 @@ an end date (`dt2`, `jd2`, `days` or `years`). Each item has:
 
 | Field | Meaning |
 |---|---|
-| `num`, `name`, `lord` | As above |
+| `num`, `lord` | As above |
 | `start_jd` | The moment the body enters it, as a Julian Day. Each ends where the next begins |
 | `direct` | `false` where the body enters it moving backwards, at its end |
 
@@ -480,7 +478,7 @@ none is given. Positions are geocentric unless `ps=topo` asks for them as seen f
 /sphutas?dt=1966-07-18T15:00:00&loc=49.78,12.3
 ```
 
-Each item has a `key`, a `name` and its `lng`.
+Each item has a `key` and its `lng`. Display names are left to the client, which can translate or transliterate them by key.
 
 **`upagrahas`.** The daylight (sunrise to sunset) or the night (sunset to the next sunrise),
 whichever the moment falls in, is divided into eight equal parts. By day the first belongs to
@@ -566,7 +564,7 @@ The response has:
 | Field | Meaning |
 |---|---|
 | `seed` | `key`, `lng` (sidereal), `nakshatra` in the system's `scheme` (27, or 28 with Abhijit as 22) and `fraction`, the share of the first lord's arc already behind it, 0 to 1 |
-| `system` | `key`, `name`, `base_years`, `years`, `scale` (`years` / `base_years`), `year_length`, `levels` and `lords`, the cycle in order as `key` and unscaled `years` |
+| `system` | `key`, `base_years`, `years`, `scale` (`years` / `base_years`), `year_length`, `levels` and `lords`, the cycle in order as `key` and unscaled `years` |
 | `start_jd`, `end_jd` | The whole cycle, as Julian Days |
 | `balance_years` | What is left of the first period at the date |
 | `periods` | The first level, from the period in force: `key`, `start_jd`, `end_jd`, and `children` down to `depth` |
@@ -775,7 +773,7 @@ many-to-many list; chart B is the `b`, a target, or the other record.
       "tags": { "sex": "f" },
       "closest": 0.23993932459211464,
       "aspects": [
-        { "a": "su", "b": "ve", "lng_a": 27.309892975443553, "lng_b": 299.05427383564705, "aspect": 90.0, "orb": 6.0, "divergence": 1.7443808602034778 },
+        { "a": "su", "b": "ve", "lng_a": 27.309892975443553, "lng_b": 299.05427383564705, "aspect": 90.0, "orb": 6.0, "divergence": -1.7443808602034778 },
         { "a": "ve", "b": "ve", "lng_a": 29.29421316023914, "lng_b": 299.05427383564705, "aspect": 90.0, "orb": 6.0, "divergence": 0.23993932459211464 }
       ]
     },
@@ -784,7 +782,7 @@ many-to-many list; chart B is the `b`, a target, or the other record.
       "tags": { "sex": "f" },
       "closest": 1.2149320634413243,
       "aspects": [
-        { "a": "ma", "b": "su", "lng_a": 315.33643587500603, "lng_b": 104.12150381156471, "aspect": 150.0, "orb": 3.0, "divergence": 1.2149320634413243 }
+        { "a": "ma", "b": "su", "lng_a": 315.33643587500603, "lng_b": 104.12150381156471, "aspect": 150.0, "orb": 3.0, "divergence": -1.2149320634413243 }
       ]
     }
   ],
@@ -817,8 +815,8 @@ names both records:
 | `matches` | Only the records, or pairs, with at least one aspect, in the order of the request |
 | `matches[].ref`, `.tags` | One-to-many: the matching target |
 | `matches[].a`, `.b` | Pairs and many-to-many: `ref` and `tags` of the records taken as chart A and chart B |
-| `matches[].closest` | The smallest `divergence` among the aspects, for ranking |
-| `matches[].aspects[]` | `a`, `b`: body keys of chart A and B; `lng_a`, `lng_b`: their longitudes; `aspect`, `orb`: the target matched; `divergence`: degrees from exact |
+| `matches[].closest` | The smallest `divergence` among the aspects, without its sign, for ranking |
+| `matches[].aspects[]` | `a`, `b`: body keys of chart A and B; `lng_a`, `lng_b`: their longitudes; `aspect`, `orb`: the target matched; `divergence`: degrees from exact, signed: the separation less the aspect, so negative when the two are closer together than the exact angle |
 | `errors` | Records left out |
 
 In a many-to-many search with the same `bodies` and `bodies2` each two records appear once,
@@ -1008,6 +1006,67 @@ curl 'http://127.0.0.1:8087/stations?bodies=me&num=4'
 
 Errors are JSON with `valid: false` and an `error` message. A bad parameter gives status
 400, a date outside the ephemeris files 422, and an unknown path 404.
+
+## Identifiers, not display names
+
+Responses identify things by key or number alone: bodies (`su`), ayanamshas (`tc`), house
+systems (`P`), nakshatras (`num` 1 to 27), tithis (`num`, `paksha`, `day`), karanas (`key`),
+dasha systems, lots and the calculated points. Display names, their spelling, transliteration
+and translation belong to the client, which can keep a dictionary by key. The one exception
+is `/stars`, where the IAU name is catalogue data that a star can be looked up by.
+
+## Using it as a library
+
+The crate is also a library, for an application that adds access control or endpoints of its
+own. The API knows nothing of users or tokens: the application wraps its routes in
+middleware, and no handler changes.
+
+```rust
+use astro_calc_api::{AppState, routes};
+use astro_calc_api::axum::middleware::from_fn_with_state;
+
+let guarded = routes::calculations()
+    .merge(routes::bulk())
+    .merge(my_routes().with_state(my_state))
+    .route_layer(from_fn_with_state(my_auth, guard));
+let app = routes::serve(routes::information().merge(guarded), state);
+```
+
+| Function | Routes |
+|---|---|
+| `routes::information()` | `/`, `/bodies`, `/stars` |
+| `routes::calculations()` | every other `GET` endpoint |
+| `routes::bulk()` | every `POST` endpoint, all under `/bulk/` |
+| `routes::all()` | the three together |
+| `routes::serve(routes, state)` | finishes a set of routes into a service |
+| `router(state)` | the whole API, open to everyone |
+
+The guard is an ordinary Axum middleware function. This one is all an application needs;
+`verify` stands for its own check of a JWT, a key or a session:
+
+```rust
+async fn guard(State(auth): State<Auth>, mut request: Request, next: Next) -> Result<Response, ApiError> {
+    let caller = auth.verify(request.headers()).ok_or_else(|| ApiError::unauthorized("a valid token is required"))?;
+    let is_bulk = request.extensions().get::<MatchedPath>().is_some_and(|p| p.as_str().starts_with("/bulk/"));
+    if is_bulk && !caller.may_use_bulk {
+        return Err(ApiError::forbidden("bulk requests are not part of this plan"));
+    }
+    request.extensions_mut().insert(Limits { max_records: Some(caller.max_records), ..Limits::default() });
+    request.extensions_mut().insert(caller);
+    Ok(next.run(request).await)
+}
+```
+
+It runs before any of the request's body is read, so a refused upload costs nothing.
+`Limits`, if the guard adds it, lowers the number of records, the size of a many-to-many
+search or the size of a spreadsheet for that request; it cannot raise the service's own
+limits. The application's handlers can take the caller as `Extension<Caller>`.
+
+Use the `axum` the crate re-exports, or the same version of it. Each group can have a guard
+of its own or be left out. `tests/access_control.rs` is a complete example.
+
+The source is in three parts: `models` has the data types and their rules, `handlers` the
+endpoints by family, and `routes` the groups above.
 
 ## Tests
 
