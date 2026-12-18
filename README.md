@@ -77,6 +77,7 @@ rise and set times and the Indian day.
 | `hsys` | House system letters, comma-separated (`P,K,W`), or `all`. Default `W`. `G` gives the 36 Gauquelin sectors. |
 | `num`, `before` | How many items to return, and how many preceding the date. |
 | `pd` | Samples per day in `/timeline`. Default 1. |
+| `ref` | `mc` or `ic`: the timeline and transit endpoints count from the last solar noon or solar midnight at the place, not from the moment itself; see [Solar time](#solar-time). Needs a place. |
 | `stations`, `pheno` | `1` or `true` adds each body's stations, or its phenomena, to `/timeline`; see below. |
 | `pheno_pd` | How many times a day `/timeline` works the phenomena out before interpolating them. Default 1; 4 for Mercury and 8 for the Moon. |
 | `aspects` | Aspect definitions as `angle:orb` pairs: `0:8,60:6,90:8`. |
@@ -128,7 +129,7 @@ rise and set times and the Indian day.
   south westwards instead.
 - `topo` and `local` need a place. Horizontal coordinates need an observer on the Earth.
 
-**Rise and set options** (`/rise-set`, `/rise-sets` and `/indian-day`)
+**Rise and set options** (`/rise-set`, `/rise-sets`, `/solar-time` and `/indian-day`)
 
 | Parameter | Meaning |
 |---|---|
@@ -251,17 +252,18 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/extended-position` | One body in all three coordinate systems | `body`, `ps`, `aya`, `sid`, place |
 | `/extended-positions` | Several bodies in all three coordinate systems | `bodies`, `ps`, `aya`, `sid`, place |
 | `/extended-pheno` | The same, with each body's phenomena under `pheno` | `bodies`, `ps`, `aya`, `sid`, place |
-| `/timeline` | Positions over a series of times | `bodies`, `days` or `years`, `pd` |
+| `/timeline` | Positions over a series of times | `bodies`, `days` or `years`, `pd`, `ref` |
 | `/ascendant` | The ascendant and the related angles, as `points`. The top-level `ascendant` field is deprecated: read `points.ascendant` | place |
-| `/ascendant-timeline` | The ascendant at even steps, as `ascendants` (`jd`, `lng`), from `pdays` days before the moment (default 1) to `days` days after it (default 8), with the `points` of the moment itself | place, `days`, `pdays`, `pd` (samples per day, default 24) |
+| `/ascendant-timeline` | The ascendant at even steps, as `ascendants` (`jd`, `lng`), from `pdays` days before the moment (default 1) to `days` days after it (default 8), with the `points` of the moment itself | place, `days`, `pdays`, `pd` (samples per day, default 24), `ref` |
 | `/angles` | Ascendant, MC, vertex and the other angles | place |
 | `/houses` | Angles and house cusps: 12 per system, or 36 for the Gauquelin sectors (`G`), which are numbered clockwise from the ascendant, so their longitudes decrease. With `aya` the cusps are sidereal by the first ayanamsha named (given back as `ayanamsha`, with `sidereal: true`): they move back by its value, and whole-sign houses start at the sidereal sign of the ascendant. The `angles` stay tropical | place, `hsys`, `aya` |
 | `/ayanamsha` | Ayanamsha values | `aya` |
 | `/rise-set` | Rise, set and meridian transits for the local day | place, `bodies`, rise/set options |
-| `/rise-sets` | The same, with lowest and highest altitude, day by day | place, `bodies`, `days`, `pdays`, rise/set options |
-| `/rise-set-events` | Each body's path over the place for the local day and 12 hours either side, as events with altitude and azimuth | place, `bodies`, `num`, `interval`, rise/set options |
+| `/rise-sets` | The same, with lowest and highest altitude, day by day | place, `bodies`, `days`, `pdays`, `ref`, rise/set options |
+| `/rise-set-events` | Each body's path over the place for the local day and 12 hours either side, as events with altitude and azimuth | place, `bodies`, `num`, `interval`, `ref`, rise/set options |
+| `/solar-time` | Solar noon, the equation of time and apparent solar time at a place, with the local day's rise, set and transits of the Sun and Moon | place, rise/set options |
 | `/transposed-positions` | Each body's place at a historic moment, carried into the sky of the date, in all three coordinate systems | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps` |
-| `/transposed-transits` | Rise, set and meridian transits of those transposed places, day by day | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps`, `days`, `pdays`, rise/set options |
+| `/transposed-transits` | Rise, set and meridian transits of those transposed places, day by day | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps`, `days`, `pdays`, `ref`, rise/set options |
 | `/stations` | Current speed and retrograde stations | `bodies`, `num`, `before`, or a range |
 | `/moon-phases` | The next lunar phases, with the Moon's longitude at each | `num`, or a range; `ps`, `aya` |
 | `/tithis` | The lunar days of the Indian calendar, when each begins and the Moon's longitude then | `num`, or a range; `karanas`, `aya` |
@@ -386,6 +388,55 @@ five classical planets. For each body and day it returns `day_start`, `rise`, `m
 and `ic` as Julian Days (UT), and `alt_min` and `alt_max`, the geometric altitudes in
 degrees at the lower and upper transit. A time is `null` when the event does not happen
 that day, e.g. the Sun in polar winter. At most 20,000 body-days per request.
+
+### Solar time
+
+`/solar-time` gives time by the real Sun at a place, with the Sun's and the Moon's events
+of the local day.
+
+| Field | Meaning |
+|---|---|
+| `day_start` | Local mean midnight, the start of the local day |
+| `solar_noon` | The Sun's upper meridian transit of that day: where it stands highest, whether or not that is above the horizon |
+| `equation_of_time` | Minutes: apparent solar time less mean solar time. Positive when solar noon comes before 12:00 local mean time (about +16 in early November, −14 in mid-February) |
+| `apparent_solar_time` | Hours from 0 up to 24 at the moment asked about, by the real Sun: 12 at solar noon |
+| `mean_solar_time` | The same by the mean sun: Universal Time plus the longitude at four minutes a degree |
+| `is_day_time` | Whether the Sun is up at the moment asked about |
+| `bodies` | The Sun (`su`) and the Moon (`mo`), each with the fields of `/rise-set` |
+
+The local day is the mean solar day of the longitude, not the civil day of a time zone.
+The Moon's day is about 24 hours 50 minutes, so on some days it has no rising or no upper
+transit; the time given is then the next one, on the following day.
+
+**A series from solar noon or midnight.** The timeline and transit endpoints normally count
+from the exact moment asked about, or from local mean midnight. With `ref` they count from a
+moment the Sun fixes at the place:
+
+| `ref` | The series counts from |
+|---|---|
+| `mc` (or `noon`) | the last solar noon at or before the moment |
+| `ic` (or `midnight`) | the last solar midnight at or before the moment |
+
+That moment takes the place of the one asked about throughout: it is the `date` of the
+response, and everything else follows from it. Every request made during the same solar day
+therefore gets the same response, which can be cached until `next_ref_date`, the following
+solar noon or midnight. The response also has `ref`, the key in force. No calendar date is
+involved, so places near the date line need no special care.
+
+| Endpoint | With `ref` |
+|---|---|
+| `/timeline` | The samples run from the reference moment |
+| `/ascendant-timeline` | The samples run from `pdays` before the reference moment; `points` are its angles |
+| `/rise-sets` | Each day runs from one solar noon (or midnight) to the next: the Sun's own, so a few seconds under or over 24 hours apart. Each event is the first after the day's start; for the Sun, the `mc` (or `ic`) is the start itself |
+| `/rise-set-events` | The day the path is built round begins at the reference moment, not at local mean midnight |
+| `/transposed-transits` | The days begin at the same solar noons or midnights as in `/rise-sets` |
+
+`/rise-set` and `/solar-time` always describe the local mean day.
+
+```
+/timeline?dt=2024-11-04T05:00:00&loc=-36.85,174.76&bodies=su,mo&days=2&pd=24&ref=mc
+/rise-sets?dt=2024-11-04T05:00:00&loc=-36.85,174.76&days=7&pdays=0&ref=ic
+```
 
 ### Tithis and karanas
 

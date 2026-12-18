@@ -434,6 +434,7 @@ paths:
         - $ref: '#/components/parameters/days'
         - $ref: '#/components/parameters/years'
         - $ref: '#/components/parameters/pd'
+        - $ref: '#/components/parameters/solarRef'
         - name: cs
           in: query
           description: Coordinate system. `all` is not available in a timeline.
@@ -472,6 +473,8 @@ paths:
                       span: { type: number, description: Length of the series in days }
                       unit: { type: string, enum: [days] }
                       per_unit: { type: number, description: Samples per day }
+                      ref: { type: string, enum: [mc, ic], description: 'Only with `ref`: the reference in force' }
+                      next_ref_date: { allOf: [{ $ref: '#/components/schemas/Moment' }], description: 'Only with `ref`: when the response changes' }
                       sidereal: { type: boolean }
                       ayanamshas:
                         type: array
@@ -572,6 +575,7 @@ paths:
         - $ref: '#/components/parameters/lat'
         - $ref: '#/components/parameters/lng'
         - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/solarRef'
         - name: days
           in: query
           description: Days after the moment
@@ -775,6 +779,72 @@ paths:
                         max_alt: { type: number, description: Geometric altitude at the upper transit }
         '400': { $ref: '#/components/responses/BadRequest' }
 
+  /solar-time:
+    get:
+      tags: [Rise and set]
+      summary: Solar noon, the equation of time and the day's Sun and Moon events
+      description: |
+        Time by the real Sun at a place, with the rise, set and meridian transits of the Sun
+        and the Moon for the local day. The local day is the mean solar day of the
+        longitude. Solar noon is the Sun's upper meridian transit, whether or not it is
+        above the horizon then.
+      operationId: getSolarTime
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - $ref: '#/components/parameters/locRequired'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/disc'
+        - $ref: '#/components/parameters/refraction'
+        - $ref: '#/components/parameters/pressure'
+        - $ref: '#/components/parameters/temp'
+        - $ref: '#/components/parameters/fixed'
+        - $ref: '#/components/parameters/horizon'
+        - $ref: '#/components/parameters/twilight'
+        - $ref: '#/components/parameters/dip'
+        - $ref: '#/components/parameters/geoc'
+        - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/hindu'
+        - $ref: '#/components/parameters/mode'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: Solar time at the moment, and the Sun's and the Moon's events of the day.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  geo: { $ref: '#/components/schemas/Geo' }
+                  options: { $ref: '#/components/schemas/RiseSetOptions' }
+                  day_start: { $ref: '#/components/schemas/Moment' }
+                  solar_noon: { $ref: '#/components/schemas/Moment' }
+                  equation_of_time: { type: number, description: 'Minutes: apparent solar time less mean solar time' }
+                  apparent_solar_time: { type: number, description: 'Hours from 0 up to 24 by the real Sun; 12 at solar noon' }
+                  mean_solar_time: { type: number, description: Hours from 0 up to 24 by the mean sun }
+                  is_day_time: { type: boolean }
+                  bodies:
+                    type: array
+                    description: The Sun, then the Moon.
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string, enum: [su, mo] }
+                        prev_set: { $ref: '#/components/schemas/ListedMoment' }
+                        rise: { $ref: '#/components/schemas/ListedMoment' }
+                        mc: { $ref: '#/components/schemas/ListedMoment' }
+                        set: { $ref: '#/components/schemas/ListedMoment' }
+                        ic: { $ref: '#/components/schemas/ListedMoment' }
+                        next_rise: { $ref: '#/components/schemas/ListedMoment' }
+                        min_alt: { type: number, description: Geometric altitude at the lower transit }
+                        max_alt: { type: number, description: Geometric altitude at the upper transit }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
   /rise-sets:
     get:
       tags: [Rise and set]
@@ -815,6 +885,7 @@ paths:
         - $ref: '#/components/parameters/nolat'
         - $ref: '#/components/parameters/hindu'
         - $ref: '#/components/parameters/mode'
+        - $ref: '#/components/parameters/solarRef'
         - $ref: '#/components/parameters/df'
       responses:
         '200':
@@ -889,6 +960,7 @@ paths:
         - $ref: '#/components/parameters/nolat'
         - $ref: '#/components/parameters/hindu'
         - $ref: '#/components/parameters/mode'
+        - $ref: '#/components/parameters/solarRef'
         - $ref: '#/components/parameters/df'
       responses:
         '200':
@@ -1010,6 +1082,7 @@ paths:
         - $ref: '#/components/parameters/temp'
         - $ref: '#/components/parameters/dip'
         - $ref: '#/components/parameters/nolat'
+        - $ref: '#/components/parameters/solarRef'
         - $ref: '#/components/parameters/df'
       responses:
         '200':
@@ -2118,6 +2191,15 @@ components:
       in: query
       description: Length of the range or series in years of 365.24219 days, rounded up to a whole day
       schema: { type: number }
+    solarRef:
+      name: ref
+      in: query
+      description: |
+        Counts the series from a moment the Sun fixes at the place, which then takes the
+        place of the moment asked about: `mc` for the last solar noon at or before it, `ic`
+        for the last solar midnight. Every request in the same solar day gets the same
+        response, until `next_ref_date`. Needs a place.
+      schema: { type: string, enum: [mc, ic, noon, midnight] }
     pd:
       name: pd
       in: query

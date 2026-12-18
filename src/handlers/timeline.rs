@@ -5,7 +5,7 @@ use axum::extract::State;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
-use crate::handlers::common::{Combined, ayanamsha_values, blocking, ps_label, seen_from};
+use crate::handlers::common::{Combined, SolarRef, ayanamsha_values, blocking, ps_label, seen_from};
 use crate::handlers::json::{angles_json, body_json, cs_key, geo_json, keyless};
 use crate::handlers::{App, Q, Reply};
 use crate::models::motion::{self, Motion, PhenoTrack};
@@ -19,9 +19,14 @@ const MAX_SAMPLES: f64 = 200_000.0;
 /// Positions are sampled `pd` times a day over the span, which is given in `days` or in
 /// `years`, which is shorthand for that many years of 365.24219 days rounded up to a whole
 /// day. Every sample has the same fields whichever is used.
+///
+/// With `ref=mc` or `ref=ic` the series counts from the last solar noon or solar midnight at
+/// or before the date, at the place given, and that moment is the `date` of the answer. The
+/// answer is then the same for every moment of one solar day; `next_ref_date` is when it
+/// changes.
 pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
     let combined = Combined::take(&mut q)?;
-    let jd = q.jd()?;
+    let (jd, solar_ref) = SolarRef::resolve(&app, &q, q.jd()?)?;
     let (cs, ps, geo) = q.view()?;
     let mut bodies = q.body_list(ps, &Body::DEFAULT_BODIES)?;
     if let Some(combined) = &combined {
@@ -146,19 +151,23 @@ pub async fn timeline(State(app): App, Q(mut q): Q) -> Reply {
             })
             .collect(),
     };
-    let response = json!({
+    let mut response = json!({
         "geo": geo_json(geo), "cs": cs_key(cs, ps), "ps": ps_label(ps, &combined), "span": span, "unit": "days", "per_unit": per,
         "sidereal": sid.is_some(), "ayanamshas": ayanamshas, "bodies": series,
     });
+    if let Some(solar_ref) = &solar_ref {
+        solar_ref.describe(&mut response);
+    }
     Ok(Json(with_dates(response, jd, jd.value(), Some(jd.value() + span))))
 }
 
 /// `/ascendant-timeline`: the ascendant at even steps, from `pdays` days before the moment
 /// (default 1) to `days` days after it (default 8), `pd` samples per day (default 24). The
 /// moment itself is a sample whenever `pdays × pd` is a whole number. `points` are the chart
-/// angles of the moment.
-pub async fn ascendant_timeline(Q(q): Q) -> Reply {
-    let (jd, geo) = (q.jd()?, q.require_geo()?);
+/// angles of the moment. `ref` moves the moment to a solar noon or midnight, as in `/timeline`.
+pub async fn ascendant_timeline(State(app): App, Q(q): Q) -> Reply {
+    let geo = q.require_geo()?;
+    let (jd, solar_ref) = SolarRef::resolve(&app, &q, q.jd()?)?;
     let span = |name: &str, value: Option<f64>, default: f64| match value.unwrap_or(default) {
         d if d.is_finite() && d >= 0.0 => Ok(d),
         _ => Err(ApiError::bad(format!("{name} must not be negative"))),
@@ -179,9 +188,12 @@ pub async fn ascendant_timeline(Q(q): Q) -> Reply {
             json!({ "jd": at, "lng": astro_calc_core::ascendant(at, geo) })
         })
         .collect();
-    let response = json!({
+    let mut response = json!({
         "geo": geo_json(geo), "days": days, "pdays": pdays, "pd": per,
         "points": angles_json(&astro_calc_core::angles(jd, geo)), "ascendants": ascendants,
     });
+    if let Some(solar_ref) = &solar_ref {
+        solar_ref.describe(&mut response);
+    }
     Ok(Json(with_dates(response, jd, start, Some(jd.value() + days))))
 }

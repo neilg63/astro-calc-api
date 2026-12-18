@@ -22,7 +22,7 @@ pub async fn index(State(app): App) -> Json<Value> {
         "station_table": app.stations.is_some(),
         "endpoints": [
             "/bodies", "/stars", "/longitude", "/longitudes", "/position", "/positions", "/extended-position", "/extended-positions", "/extended-pheno", "/timeline", "/ascendant", "/ascendant-timeline", "/angles", "/houses",
-            "/ayanamsha", "/rise-set", "/rise-sets", "/rise-set-events", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/sphutas", "/greek-lots", "/pheno", "/aspects"
+            "/ayanamsha", "/rise-set", "/rise-sets", "/rise-set-events", "/solar-time", "/transposed-positions", "/transposed-transits", "/stations", "/moon-phases", "/tithis", "/nakshatra", "/nakshatras", "/dasha", "/dasha/systems", "/indian-day", "/sphutas", "/greek-lots", "/pheno", "/aspects"
         ],
     }))
 }

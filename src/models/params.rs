@@ -143,6 +143,10 @@ pub struct Params {
     pub karanas: Option<bool>,
     /// How `/rise-set-events` spaces its steps: `even`, `ghati` or `muhurta`.
     pub interval: Option<String>,
+    /// The moment a timeline or a run of days counts from in place of the one asked about:
+    /// `mc` for the last solar noon at or before it, `ic` for the last solar midnight.
+    #[serde(rename = "ref")]
+    pub solar_ref: Option<String>,
     /// Older name for `ps=topo`.
     #[serde(default, deserialize_with = "flag")]
     pub topo: Option<bool>,

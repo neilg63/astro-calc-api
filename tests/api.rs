@@ -704,6 +704,171 @@ async fn chart_endpoints() {
 }
 
 #[tokio::test]
+async fn solar_time() {
+    let Some(s) = state() else { return };
+    let geo = GeoPos::new(56.1, -3.6, 0.0).unwrap();
+    let q = format!("jd={JD}&loc=56.1,-3.6");
+    let v = ok(&s, &format!("/solar-time?{q}")).await;
+    // The core's answers, as they are.
+    let day = s.eph.sun_moon_transits(JD, geo, RiseSetOptions::default()).unwrap();
+    let noon = s.eph.solar_noon(JD, geo).unwrap().value.value();
+    assert!(close(f(&v["solar_noon"]["jd"]), noon) && close(f(&v["day_start"]["jd"]), day.day_start().value()));
+    assert!(close(f(&v["equation_of_time"]), s.eph.equation_of_time(JD).unwrap().value));
+    assert!(close(f(&v["apparent_solar_time"]), s.eph.apparent_solar_time(JD, geo).unwrap().value));
+    // 11:25 UTC at 3.6° west on 12 January: 11:10:36 by the mean sun, and the real Sun is
+    // eight minutes behind it, so not yet noon by either.
+    assert!((f(&v["mean_solar_time"]) - (11.0 + 10.6 / 60.0)).abs() < 1e-6);
+    assert!((f(&v["equation_of_time"]) + 8.2).abs() < 0.2, "{}", v["equation_of_time"]);
+    assert!((f(&v["apparent_solar_time"]) - f(&v["mean_solar_time"]) - f(&v["equation_of_time"]) / 60.0).abs() < 1e-3);
+    assert!(f(&v["solar_noon"]["jd"]) > JD && v["is_day_time"] == true);
+    // The Sun and the Moon, each as `/rise-set` gives it.
+    let alone = ok(&s, &format!("/rise-set?{q}&bodies=su,mo")).await;
+    for (i, key) in ["su", "mo"].into_iter().enumerate() {
+        assert_eq!(v["bodies"][i]["key"], key);
+        for field in ["prev_set", "rise", "mc", "set", "ic", "next_rise", "min_alt", "max_alt"] {
+            assert_eq!(v["bodies"][i][field], alone["bodies"][i][field], "{key} {field}");
+        }
+    }
+    assert!(close(f(&v["bodies"][0]["mc"]["jd"]), day.sun.mc.unwrap().value()) && (f(&v["bodies"][0]["mc"]["jd"]) - noon).abs() < 1e-5);
+    // The rise/set options apply, and listed times are written as `df` asks.
+    let upper = ok(&s, &format!("/solar-time?{q}&disc=upper&df=iso")).await;
+    assert_eq!(upper["options"]["disc"], "upper");
+    // Mean noon 3.6° west is 12:14:24 UTC; the Sun is eight minutes late.
+    assert_eq!(upper["solar_noon"]["utc"], "1996-01-12T12:22:30Z");
+    assert_eq!(upper["bodies"][0]["rise"].as_object().unwrap().keys().collect::<Vec<_>>(), ["utc"]);
+    // In the polar night there is still a noon, and it is not day.
+    let polar = ok(&s, &format!("/solar-time?jd={JD}&loc=78.2,15.6")).await;
+    assert!(polar["solar_noon"]["jd"].is_number() && polar["is_day_time"] == false && polar["bodies"][0]["rise"].is_null());
+    assert!(f(&polar["bodies"][0]["max_alt"]) < 0.0);
+    assert_eq!(get(&s, &format!("/solar-time?jd={JD}")).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn timelines_from_solar_noon_and_midnight() {
+    let Some(s) = state() else { return };
+    let geo = GeoPos::new(56.1, -3.6, 0.0).unwrap();
+    let noon = s.eph.last_solar_noon(JD, geo).unwrap().value.value();
+    let next_noon = s.eph.next_solar_noon(JD, geo).unwrap().value.value();
+    // 11:25 UTC is before that day's solar noon (12:22), so the noon in force is the day before's.
+    assert!(noon < JD && JD - noon > 0.9 && (next_noon - noon - 1.0).abs() < 0.001);
+    let at = |jd: f64, extra: &'static str| {
+        let s = s.clone();
+        async move { ok(&s, &format!("/timeline?jd={jd}&loc=56.1,-3.6&bodies=su,mo&days=2&pd=4{extra}")).await }
+    };
+    let v = at(JD, "&ref=mc").await;
+    assert_eq!(v["ref"], "mc");
+    assert!(close(f(&v["date"]["jd"]), noon) && close(f(&v["start_date"]["jd"]), noon) && close(f(&v["next_ref_date"]["jd"]), next_noon));
+    assert!(close(f(&v["bodies"][0]["items"][0]["jd"]), noon) && close(f(&v["bodies"][0]["items"][4]["jd"]), noon + 1.0));
+    assert!(v["date"]["utc"].as_str().unwrap().starts_with("1996-01-11T12:22"), "{}", v["date"]["utc"]);
+    // The same answer, whole, from any moment of that solar day; a new one after the next noon.
+    assert_eq!(at(noon + 0.001, "&ref=mc").await, v);
+    assert_eq!(at(next_noon - 0.001, "&ref=mc").await, v);
+    assert_eq!(at(JD, "&ref=noon").await, v);
+    let after = at(next_noon + 0.001, "&ref=mc").await;
+    assert!(close(f(&after["date"]["jd"]), next_noon) && after != v);
+    // It is the series the plain request gives from that moment.
+    let plain = at(noon, "").await;
+    assert_eq!((&plain["bodies"], &plain["date"]), (&v["bodies"], &v["date"]));
+    assert!(plain["ref"].is_null() && plain["next_ref_date"].is_null());
+    // Solar midnight: the one that began this solar day, half a day before its noon.
+    let midnight = s.eph.last_solar_midnight(JD, geo).unwrap().value.value();
+    let m = at(JD, "&ref=ic").await;
+    assert_eq!(m["ref"], "ic");
+    assert!(close(f(&m["date"]["jd"]), midnight) && JD - midnight < 0.5 && close(f(&m["next_ref_date"]["jd"]), s.eph.next_solar_midnight(JD, geo).unwrap().value.value()));
+    assert_eq!(at(JD + 0.3, "&ref=midnight").await, m);
+    // The ascendant's timeline: its span and its points move with the moment.
+    let asc = |jd: f64, extra: &'static str| {
+        let s = s.clone();
+        async move { ok(&s, &format!("/ascendant-timeline?jd={jd}&loc=56.1,-3.6&days=1&pdays=1&pd=4{extra}")).await }
+    };
+    let a = asc(JD, "&ref=mc").await;
+    assert!(close(f(&a["date"]["jd"]), noon) && close(f(&a["start_date"]["jd"]), noon - 1.0) && close(f(&a["ascendants"][4]["jd"]), noon));
+    assert!(close(f(&a["points"]["ascendant"]), astro_calc_core::ascendant(noon, geo)) && a["ref"] == "mc");
+    assert_eq!(asc(JD + 0.02, "&ref=mc").await, a);
+    assert!(asc(JD, "").await["ref"].is_null());
+    // A place is needed, and only the two references are known.
+    assert_eq!(get(&s, &format!("/timeline?jd={JD}&bodies=su&days=1&ref=mc")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get(&s, &format!("/timeline?jd={JD}&loc=56.1,-3.6&bodies=su&days=1&ref=sunrise")).await.0, StatusCode::BAD_REQUEST);
+    // Near the date line the reference is still the last crossing, whatever the calendar says.
+    let auckland = GeoPos::new(-36.85, 174.76, 0.0).unwrap();
+    let nz = ok(&s, &format!("/timeline?jd={JD}&loc=-36.85,174.76&bodies=su&days=1&ref=mc")).await;
+    let nz_noon = s.eph.last_solar_noon(JD, auckland).unwrap().value.value();
+    assert!(close(f(&nz["date"]["jd"]), nz_noon) && JD - nz_noon > 0.0 && JD - nz_noon < 1.0);
+    assert!(nz["date"]["utc"].as_str().unwrap().starts_with("1996-01-12T00:2"), "{}", nz["date"]["utc"]);
+}
+
+#[tokio::test]
+async fn transits_from_solar_noon_and_midnight() {
+    let Some(s) = state() else { return };
+    let geo = GeoPos::new(56.1, -3.6, 0.0).unwrap();
+    let q = format!("jd={JD}&loc=56.1,-3.6");
+    let midnight = s.eph.last_solar_midnight(JD, geo).unwrap().value.value();
+    let noon = s.eph.last_solar_noon(JD, geo).unwrap().value.value();
+    let times = |v: &Value| -> Vec<f64> { v.as_array().unwrap().iter().map(|d| f(&d["day_start"])).collect() };
+
+    // Day by day from solar midnight: each day begins at one, and they are the Sun's own
+    // midnights, a little under or over 24 hours apart.
+    let v = ok(&s, &format!("/rise-sets?{q}&bodies=su,mo&days=3&pdays=2&ref=ic")).await;
+    assert_eq!(v["ref"], "ic");
+    let starts = times(&v["bodies"][0]["days"]);
+    assert_eq!(starts.len(), 5);
+    assert!(close(starts[2], midnight) && close(f(&v["date"]["jd"]), midnight));
+    for (i, start) in starts.iter().enumerate() {
+        // Half a day in, the last solar midnight is the day's own start.
+        assert!(close(*start, s.eph.last_solar_midnight(start + 0.5, geo).unwrap().value.value()), "day {i}");
+        let sun = &v["bodies"][0]["days"][i];
+        // The Sun's lower transit is the start itself; the rest follow within the day, in order.
+        assert!(close(f(&sun["ic"]), *start));
+        assert!(f(&sun["rise"]) > *start && f(&sun["mc"]) > f(&sun["rise"]) && f(&sun["set"]) > f(&sun["mc"]) && f(&sun["set"]) < start + 1.0);
+        assert!((f(&sun["mc"]) - start - 0.5).abs() < 0.001 && f(&sun["alt_max"]) > 0.0 && f(&sun["alt_min"]) < 0.0);
+        // The Moon's day begins at the same moment, and its events come after it.
+        let moon = &v["bodies"][1]["days"][i];
+        assert!(close(f(&moon["day_start"]), *start) && f(&moon["mc"]) > *start && f(&moon["ic"]) > *start);
+        let expected = s.eph.next_transit(Body::Moon, *start, geo, TransitEvent::Rise, RiseSetOptions::default(), 2.0).unwrap().value.unwrap().value();
+        assert!(close(f(&moon["rise"]), expected));
+    }
+    assert!(starts.windows(2).all(|w| (w[1] - w[0] - 1.0).abs() < 0.0005 && w[1] - w[0] != 1.0));
+    assert!(close(f(&v["start_date"]["jd"]), starts[0]) && (f(&v["end_date"]["jd"]) - starts[4] - 1.0).abs() < 0.0005);
+    assert!(close(f(&v["next_ref_date"]["jd"]), s.eph.next_solar_midnight(JD, geo).unwrap().value.value()));
+    // The same answer all through the solar day.
+    assert_eq!(ok(&s, &format!("/rise-sets?jd={}&loc=56.1,-3.6&bodies=su,mo&days=3&pdays=2&ref=ic", midnight + 0.9)).await, v);
+    // From solar noon: the Sun's upper transit is the start, and its midnight comes half a day on.
+    let n = ok(&s, &format!("/rise-sets?{q}&bodies=su&days=2&pdays=0&ref=mc")).await;
+    let day = &n["bodies"][0]["days"][0];
+    assert!(close(f(&day["day_start"]), noon) && close(f(&day["mc"]), noon) && (f(&day["ic"]) - noon - 0.5).abs() < 0.001);
+    assert!(f(&day["set"]) > noon && f(&day["set"]) < f(&day["ic"]) && f(&day["rise"]) > f(&day["ic"]));
+    // Without `ref` the days are still the local mean days.
+    let plain = ok(&s, &format!("/rise-sets?{q}&bodies=su&days=1&pdays=0")).await;
+    assert!(plain["ref"].is_null() && close(f(&plain["bodies"][0]["days"][0]["day_start"]), local_day_start(JD, geo.lng)));
+
+    // The path of events: the day it is built round begins at the reference.
+    let e = ok(&s, &format!("/rise-set-events?{q}&bodies=su&num=24&ref=mc")).await;
+    assert_eq!(e["ref"], "mc");
+    assert!(close(f(&e["day_start"]["jd"]), noon) && close(f(&e["date"]["jd"]), noon));
+    assert!(close(f(&e["start_date"]["jd"]), noon - 0.5) && close(f(&e["end_date"]["jd"]), noon + 1.5));
+    let events = e["bodies"][0]["events"].as_array().unwrap();
+    assert!(events.iter().any(|item| item["type"] == "mc" && (f(&item["jd"]) - noon).abs() < 1e-5));
+    assert_eq!(ok(&s, &format!("/rise-set-events?jd={}&loc=56.1,-3.6&bodies=su&num=24&ref=mc", noon + 0.7)).await, e);
+    let em = ok(&s, &format!("/rise-set-events?{q}&bodies=su&num=24&ref=ic")).await;
+    assert!(close(f(&em["day_start"]["jd"]), midnight));
+
+    // Transposed points: their days begin at the solar midnights too.
+    let t = ok(&s, &format!("/transposed-transits?{q}&h_jd=2440000&bodies=su,mo&days=2&pdays=1&ref=ic")).await;
+    assert_eq!(t["ref"], "ic");
+    let t_starts = times(&t["bodies"][0]["days"]);
+    assert_eq!(t_starts.len(), 3);
+    assert!(close(t_starts[1], midnight) && close(f(&t["date"]["jd"]), midnight) && close(t_starts[0], starts[1]) && close(t_starts[2], starts[3]));
+    assert!(f(&t["bodies"][0]["days"][1]["mc"]) > midnight && f(&t["bodies"][0]["days"][1]["mc"]) < midnight + 1.0);
+    assert_eq!(ok(&s, &format!("/transposed-transits?jd={}&loc=56.1,-3.6&h_jd=2440000&bodies=su,mo&days=2&pdays=1&ref=ic", midnight + 0.4)).await, t);
+    let t_plain = ok(&s, &format!("/transposed-transits?{q}&h_jd=2440000&bodies=su&days=1")).await;
+    assert!(t_plain["ref"].is_null() && close(f(&t_plain["bodies"][0]["days"][0]["day_start"]), local_day_start(JD, geo.lng)));
+    // Unknown references are refused everywhere.
+    for path in ["/rise-sets", "/rise-set-events", "/transposed-transits"] {
+        assert_eq!(get(&s, &format!("{path}?{q}&h_jd=2440000&ref=dawn")).await.0, StatusCode::BAD_REQUEST, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn events_and_series() {
     let Some(s) = state() else { return };
     let v = ok(&s, &format!("/stations?jd={JD}&bodies=me,ma&num=5&before=2")).await;

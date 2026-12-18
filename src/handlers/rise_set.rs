@@ -1,14 +1,15 @@
 //! Risings, settings and meridian transits, and points held from another moment.
 
-use astro_calc_core::{Body, CoordSystem, GeoPos, JdUt, Perspective};
+use astro_calc_core::{Body, CoordSystem, GeoPos, JdUt, Perspective, RiseSetOptions, TransitEvent};
 use axum::extract::State;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
-use crate::handlers::common::{blocking, longitude_ayanamsha};
+use crate::handlers::common::{SolarRef, blocking, longitude_ayanamsha};
 use crate::handlers::json::{angles_json, ext_json, geo_json, ps_key, rise_set_json};
 use crate::handlers::{App, Q, Reply};
 use crate::models::params::Params;
+use crate::state::AppState;
 use crate::reply::{Json, moment, opt_moment, with_dates};
 
 /// `/rise-set`: rise, set and meridian transits of each body for the local day.
@@ -26,6 +27,37 @@ pub async fn rise_set(State(app): App, Q(q): Q) -> Reply {
         }));
     }
     Ok(Json(json!({ "date": moment(jd.value()), "geo": geo_json(geo), "options": rise_set_json(&opts), "bodies": list })))
+}
+
+/// `/solar-time`: time by the real Sun at a place, with the local day's rise, set and
+/// meridian transits of the Sun and the Moon.
+///
+/// `solar_noon` is the Sun's upper meridian transit of the local mean day, whether or not it
+/// is above the horizon then. `equation_of_time` is in minutes: apparent solar time less
+/// mean solar time. `apparent_solar_time` and `mean_solar_time` are hours from 0 up to 24 at
+/// the moment asked about; the first is 12 at solar noon. `bodies` has the Sun and the Moon,
+/// each with the fields of `/rise-set`.
+pub async fn solar_time(State(app): App, Q(q): Q) -> Reply {
+    let (jd, geo, opts) = (q.jd()?, q.require_geo()?, q.rise_set_options()?);
+    let day = app.eph.sun_moon_transits(jd, geo, opts)?;
+    let transits = |d: astro_calc_core::DayTransits| {
+        json!({
+            "key": d.body.to_string(),
+            "prev_set": opt_moment(d.prev_set), "rise": opt_moment(d.rise), "mc": opt_moment(d.mc),
+            "set": opt_moment(d.set), "ic": opt_moment(d.ic), "next_rise": opt_moment(d.next_rise),
+            "min_alt": d.min_alt, "max_alt": d.max_alt,
+        })
+    };
+    Ok(Json(json!({
+        "date": moment(jd.value()), "geo": geo_json(geo), "options": rise_set_json(&opts),
+        "day_start": moment(day.day_start().value()),
+        "solar_noon": moment(app.eph.solar_noon(jd, geo)?.value.value()),
+        "equation_of_time": app.eph.equation_of_time(jd)?.value,
+        "apparent_solar_time": app.eph.apparent_solar_time(jd, geo)?.value,
+        "mean_solar_time": (jd.value() + 0.5 + geo.lng / 360.0).rem_euclid(1.0) * 24.0,
+        "is_day_time": day.is_day_time(jd),
+        "bodies": [transits(day.sun), transits(day.moon)],
+    })))
 }
 
 /// The most steps to a day `/rise-set-events` may be asked for.
@@ -62,8 +94,8 @@ const EVENTS_MARGIN: f64 = 0.5;
 /// phase began.
 pub async fn rise_set_events(State(app): App, Q(q): Q) -> Reply {
     use crate::models::transit_events::{Interval, Kind, path};
-    use astro_calc_core::TransitEvent;
-    let (jd, geo, opts) = (q.jd()?, q.require_geo()?, q.rise_set_options()?);
+    let (geo, opts) = (q.require_geo()?, q.rise_set_options()?);
+    let (jd, solar_ref) = SolarRef::resolve(&app, &q, q.jd()?)?;
     let bodies = q.bodies(&[Body::Sun, Body::Moon])?;
     let interval = Interval::parse(q.interval.as_deref()).ok_or_else(|| ApiError::bad("unknown interval (use even, ghati or muhurta)"))?;
     let num = q.num.unwrap_or(interval.default_steps());
@@ -73,7 +105,8 @@ pub async fn rise_set_events(State(app): App, Q(q): Q) -> Reply {
     if interval != Interval::Even && num % interval.default_steps() != 0 {
         return Err(ApiError::bad(format!("with interval={} num must be a multiple of {}", interval.key(), interval.default_steps())));
     }
-    let day_start = astro_calc_core::local_day_start(jd.value(), geo.lng);
+    // The day is the local mean day, or with `ref` the one from that solar noon or midnight.
+    let day_start = if solar_ref.is_some() { jd.value() } else { astro_calc_core::local_day_start(jd.value(), geo.lng) };
     let (from, to) = (day_start - EVENTS_MARGIN, day_start + 1.0 + EVENTS_MARGIN);
     let (aya, ayanamsha) = longitude_ayanamsha(&app, &q, jd)?;
     // The Moon's phases, from the one in force before any step to the end: only with the Sun.
@@ -128,10 +161,13 @@ pub async fn rise_set_events(State(app): App, Q(q): Q) -> Reply {
         Ok(list)
     })
     .await??;
-    let response = json!({
+    let mut response = json!({
         "geo": geo_json(geo), "options": rise_set_json(&opts), "sidereal": aya.is_some(), "ayanamsha": ayanamsha,
         "day_start": moment(day_start), "interval": interval.key(), "num": num, "bodies": list,
     });
+    if let Some(solar_ref) = &solar_ref {
+        solar_ref.describe(&mut response);
+    }
     Ok(Json(with_dates(response, jd, from, Some(to))))
 }
 
@@ -142,8 +178,12 @@ const MAX_DAYS: f64 = 20_000.0;
 /// and highest altitude, for each local day from `pdays` days before the date (default 1) up
 /// to `days` days after it (default 8, exclusive): nine days by default. Times are Julian
 /// Days (UT); altitudes are degrees.
+///
+/// With `ref=mc` or `ref=ic` the days are solar days: each runs from one solar noon or
+/// midnight at the place to the next, counted from the last one at or before the date.
 pub async fn rise_sets(State(app): App, Q(q): Q) -> Reply {
-    let (jd, geo, opts) = (q.jd()?, q.require_geo()?, q.rise_set_options()?);
+    let (geo, opts) = (q.require_geo()?, q.rise_set_options()?);
+    let (jd, solar_ref) = SolarRef::resolve(&app, &q, q.jd()?)?;
     let bodies = q.bodies(&[Body::Sun, Body::Moon, Body::Mercury, Body::Venus, Body::Mars, Body::Jupiter, Body::Saturn])?;
     let whole = |name: &str, v: Option<f64>, default: f64| match v.unwrap_or(default) {
         n if n.is_finite() && n >= 0.0 && n.fract() == 0.0 => Ok(n),
@@ -157,27 +197,61 @@ pub async fn rise_sets(State(app): App, Q(q): Q) -> Reply {
         return Err(ApiError::bad(format!("too many days; the limit is {MAX_DAYS} (bodies × days) per request")));
     }
     let (first, n) = (-pdays as i64, (days + pdays) as i64);
+    // With `ref`, each day runs from one solar noon or midnight to the next.
+    let solar_days = solar_ref.as_ref().map(|r| r.day_bounds(&app, pdays as usize, n as usize).map(|bounds| (bounds, r.is_noon()))).transpose()?;
+    let span = match &solar_days {
+        Some((bounds, _)) => (bounds[0], bounds[bounds.len() - 1]),
+        None => (jd.value() - pdays, jd.value() + days),
+    };
     // Each day is several root searches: keep a long span off the async threads.
     let worker = app.clone();
     let list = blocking(move || -> Result<Vec<Value>, ApiError> {
         let mut list = Vec::with_capacity(bodies.len());
         for body in bodies {
             let mut items = Vec::with_capacity(n as usize);
-            for i in first..first + n {
-                let d = worker.eph.day_transits(body, jd.add_days(i as f64), geo, opts)?;
-                let t = |e: Option<JdUt>| e.map(JdUt::value);
-                items.push(json!({
-                    "day_start": d.day_start.value(), "rise": t(d.rise), "mc": t(d.mc), "set": t(d.set), "ic": t(d.ic),
-                    "alt_min": d.min_alt, "alt_max": d.max_alt,
-                }));
+            match &solar_days {
+                Some((bounds, noon)) => {
+                    for start in &bounds[..n as usize] {
+                        items.push(solar_day_json(&worker, body, *start, *noon, geo, opts)?);
+                    }
+                }
+                None => {
+                    for i in first..first + n {
+                        let d = worker.eph.day_transits(body, jd.add_days(i as f64), geo, opts)?;
+                        let t = |e: Option<JdUt>| e.map(JdUt::value);
+                        items.push(json!({
+                            "day_start": d.day_start.value(), "rise": t(d.rise), "mc": t(d.mc), "set": t(d.set), "ic": t(d.ic),
+                            "alt_min": d.min_alt, "alt_max": d.max_alt,
+                        }));
+                    }
+                }
             }
             list.push(json!({ "key": body.to_string(), "days": items }));
         }
         Ok(list)
     })
     .await??;
-    let response = json!({ "geo": geo_json(geo), "days": days, "pdays": pdays, "options": rise_set_json(&opts), "bodies": list });
-    Ok(Json(with_dates(response, jd, jd.value() - pdays, Some(jd.value() + days))))
+    let mut response = json!({ "geo": geo_json(geo), "days": days, "pdays": pdays, "options": rise_set_json(&opts), "bodies": list });
+    if let Some(solar_ref) = &solar_ref {
+        solar_ref.describe(&mut response);
+    }
+    Ok(Json(with_dates(response, jd, span.0, Some(span.1))))
+}
+
+/// One day of `/rise-sets` that begins at a solar noon or midnight, not at local mean
+/// midnight: the first of each event after `start`. For the Sun, the event the day begins
+/// at is `start` itself.
+fn solar_day_json(app: &AppState, body: Body, start: f64, noon: bool, geo: GeoPos, opts: RiseSetOptions) -> Result<Value, ApiError> {
+    let next = |event: TransitEvent| -> Result<Option<f64>, ApiError> {
+        let at_start = body == Body::Sun && event == if noon { TransitEvent::Mc } else { TransitEvent::Ic };
+        if at_start {
+            return Ok(Some(start));
+        }
+        Ok(app.eph.next_transit(body, start, geo, event, opts, 2.0)?.value.map(JdUt::value))
+    };
+    let (rise, mc, set, ic) = (next(TransitEvent::Rise)?, next(TransitEvent::Mc)?, next(TransitEvent::Set)?, next(TransitEvent::Ic)?);
+    let alt = |at: Option<f64>| at.map(|t| app.eph.altitude(body, t, geo).map(|a| a.value)).transpose();
+    Ok(json!({ "day_start": start, "rise": rise, "mc": mc, "set": set, "ic": ic, "alt_min": alt(ic)?, "alt_max": alt(mc)? }))
 }
 
 /// The bodies transposed by default: the Sun, the Moon and the five classical planets.
@@ -241,9 +315,13 @@ pub async fn transposed_positions(State(app): App, Q(q): Q) -> Reply {
 /// each local day as in `/rise-sets`. `days` defaults to 1 and `pdays` to 0.
 ///
 /// A fixed point has no disc and no parallax, so of the rise/set options only the horizon,
-/// refraction, dip and `nolat` apply.
+/// refraction, dip and `nolat` apply. `ref` makes the days solar days, as in `/rise-sets`.
 pub async fn transposed_transits(State(app): App, Q(q): Q) -> Reply {
-    let (t, opts) = (Transposed::new(&q)?, q.rise_set_options()?);
+    let (mut t, opts) = (Transposed::new(&q)?, q.rise_set_options()?);
+    let solar_ref = SolarRef::find(&app, &q, t.jd)?;
+    if let Some(solar_ref) = &solar_ref {
+        t.jd = solar_ref.jd;
+    }
     let whole = |name: &str, v: Option<f64>, default: f64| match v.unwrap_or(default) {
         n if n.is_finite() && n >= 0.0 && n.fract() == 0.0 => Ok(n),
         n => Err(ApiError::bad(format!("{name} must be a whole number of days, not {n}"))),
@@ -257,12 +335,22 @@ pub async fn transposed_transits(State(app): App, Q(q): Q) -> Reply {
     }
     let positions = app.eph.transposed_sources(&t.bodies, t.h_jd, t.h_geo)?;
     let horizon = opts.point_altitude(t.geo.alt);
-    let first = astro_calc_core::local_day_start(t.jd.value(), t.geo.lng) - pdays;
+    // Where each day begins: local mean midnight, or with `ref` a solar noon or midnight.
+    let starts: Vec<f64> = match &solar_ref {
+        Some(solar_ref) => solar_ref.day_bounds(&app, pdays as usize, (days + pdays) as usize)?[..(days + pdays) as usize].to_vec(),
+        None => {
+            let first = astro_calc_core::local_day_start(t.jd.value(), t.geo.lng) - pdays;
+            (0..(days + pdays) as u32).map(|day| first + f64::from(day)).collect()
+        }
+    };
     let list: Vec<Value> = positions
         .iter()
         .map(|pos| {
             let pos = astro_calc_core::BodyPos { lat: if opts.ignore_latitude { 0.0 } else { pos.lat }, ..*pos };
-            let items: Vec<Value> = astro_calc_core::transposed_point_transit_days(&pos, first, t.geo, horizon, (days + pdays) as u32)
+            let items: Vec<Value> = starts
+                .iter()
+                .map(|start| astro_calc_core::transposed_point_transits(&pos, *start, t.geo, horizon))
+                .collect::<Vec<_>>()
                 .iter()
                 .map(|d| {
                     let time = |e: Option<JdUt>| e.map(JdUt::value);
@@ -280,5 +368,8 @@ pub async fn transposed_transits(State(app): App, Q(q): Q) -> Reply {
     v["pdays"] = json!(pdays);
     v["horizon_alt"] = json!(horizon);
     v["bodies"] = json!(list);
+    if let Some(solar_ref) = &solar_ref {
+        solar_ref.describe(&mut v);
+    }
     Ok(Json(v))
 }

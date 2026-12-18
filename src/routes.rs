@@ -72,6 +72,7 @@ pub fn calculations() -> Routes {
         .route("/rise-set", get(rise_set::rise_set))
         .route("/rise-sets", get(rise_set::rise_sets))
         .route("/rise-set-events", get(rise_set::rise_set_events))
+        .route("/solar-time", get(rise_set::solar_time))
         .route("/transposed-positions", get(rise_set::transposed_positions))
         .route("/transposed-transits", get(rise_set::transposed_transits))
         .route("/stations", get(events::stations))
