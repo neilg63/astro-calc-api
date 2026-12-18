@@ -5,6 +5,13 @@ description = "REST API for astronomical and astrological calculations, built on
 edition = "2024"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
+repository = "https://github.com/neilg63/astro-calc-api"
+documentation = "https://docs.rs/astro-calc-api"
+keywords = ["astronomy", "astrology", "ephemeris", "api", "axum"]
+categories = ["science", "web-programming::http-server", "date-and-time"]
+# The published crate holds the server, its library, the API description and the tests:
+# no sample spreadsheets or working notes.
+exclude = ["/sample-data", "/docs/spreadsheet-source-handover.md"]
 
 [dependencies]
 astro-calc-core = { version = "0.2.8", features = ["parallel"] }

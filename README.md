@@ -1,5 +1,9 @@
 # astro-calc-api
 
+[![mirror](https://img.shields.io/badge/mirror-github-blue)](https://github.com/neilg63/astro-calc-api)
+[![crates.io](https://img.shields.io/crates/v/astro-calc-api.svg)](https://crates.io/crates/astro-calc-api)
+[![docs.rs](https://docs.rs/astro-calc-api/badge.svg)](https://docs.rs/astro-calc-api)
+
 A REST API for astronomical and astrological calculations, built with
 [Axum](https://github.com/tokio-rs/axum) on the
 [`astro-calc-core`](https://github.com/neilg63/astro-calc-core) library.
