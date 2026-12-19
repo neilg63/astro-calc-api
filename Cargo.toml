@@ -1,6 +1,6 @@
 [package]
 name = "astro-calc-api"
-version = "0.1.0"
+version = "0.2.0"
 description = "REST API for astronomical and astrological calculations, built on astro-calc-core"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -14,18 +14,18 @@ categories = ["science", "web-programming::http-server", "date-and-time"]
 exclude = ["/sample-data", "/docs/spreadsheet-source-handover.md"]
 
 [dependencies]
-astro-calc-core = { version = "0.2.8", features = ["parallel"] }
+astro-calc-core = { version = "0.3", features = ["parallel"] }
 axum = { version = "0.8", features = ["multipart"] }
 chrono = "0.4"
-julian_day_converter = "0.4.7"
+julian_day_converter = { version = "0.5", features = ["chrono"] }
 rotary-add = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 dotenvy = "0.15.7"
 is-truthy = "0.1.2"
-spreadsheet-to-json = "0.5.4"
-fuzzy-datetime = "0.1.6"
+spreadsheet-to-json = "0.5.5"
+fuzzy-datetime = { version = "0.2", features = ["chrono"] }
 alphanumeric = { version = "0.2.0", features = ["cell_analysis"] }
 
 [dev-dependencies]

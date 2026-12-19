@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use astro_calc_core::{AspectOrb, ChartKind, Ayanamsha, Body, CoordSystem, GauquelinSectors, GeoPos, HouseSystem, JdUt, Perspective, RiseSetOptions, aspect_orb, parse_body_list, parse_body_list_for};
+use astro_calc_core::{AspectOrb, ChartKind, Ayanamsha, Body, CoordSystem, DeltaTModel, FromIsoString, GauquelinSectors, GeoPos, HouseSystem, JdTt, JdUt, Perspective, RiseSetOptions, aspect_orb, parse_body_list, parse_body_list_for};
 use chrono::Utc;
 use is_truthy::TruthyRuleSet;
 use julian_day_converter::unix_millis_to_julian_day;
@@ -12,6 +12,47 @@ use crate::error::ApiError;
 
 /// Days in a tropical year.
 pub const YEAR_DAYS: f64 = 365.242_19;
+
+/// The time scale the dates of a request are given in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeScale {
+    /// Universal Time: civil time, which follows the rotation of the Earth.
+    #[default]
+    Universal,
+    /// Terrestrial Time: the uniform scale of the ephemerides, ahead of Universal Time by ΔT.
+    Terrestrial,
+}
+
+impl TimeScale {
+    /// From `scale`: `ut` (the default) or `tt`.
+    pub fn parse(key: Option<&str>) -> Result<Self, String> {
+        match key.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("" | "ut") => Ok(Self::Universal),
+            Some("tt") => Ok(Self::Terrestrial),
+            Some(other) => Err(format!("unknown scale: {other} (use ut or tt)")),
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Universal => "ut",
+            Self::Terrestrial => "tt",
+        }
+    }
+
+    /// A Julian Day read in this scale, as the Universal Time every calculation takes. A
+    /// Terrestrial Time outside the dates ΔT is supported over is refused: far from any
+    /// observation the two scales cannot be related.
+    pub fn to_ut(self, jd: f64) -> Result<JdUt, String> {
+        match self {
+            Self::Universal => Ok(JdUt(jd)),
+            Self::Terrestrial => JdTt(jd).try_to_ut_with(DeltaTModel::default()).map_err(|e| {
+                let iso = |jd: JdUt| jd.to_iso().map(|d| d[..d.len() - 9].to_string()).unwrap_or_else(|_| jd.value().to_string());
+                format!("scale=tt is supported from {} to {}: Julian Day {jd} is outside that range", iso(e.start), iso(e.end))
+            }),
+        }
+    }
+}
 
 /// Every recognised parameter. All are optional; each endpoint reads the ones it needs.
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -27,6 +68,8 @@ pub struct Params {
     pub tzom: Option<f64>,
     /// The same offset in hours; fractions allowed.
     pub tzoh: Option<f64>,
+    /// The time scale of every date given: `ut` (the default) or `tt`, Terrestrial Time.
+    pub scale: Option<String>,
     /// End of a range: date-time (`dt2`, same offset as `dt`) or Julian Day (`jd2`).
     pub dt2: Option<String>,
     pub jd2: Option<f64>,
@@ -196,15 +239,25 @@ impl Params {
         secs / 86_400.0
     }
 
+    /// The time scale of the dates given: `scale`.
+    pub fn time_scale(&self) -> Result<TimeScale, ApiError> {
+        TimeScale::parse(self.scale.as_deref()).map_err(ApiError::bad)
+    }
+
+    /// A Julian Day as given, in the scale of the request, as Universal Time.
+    fn given(&self, jd: f64) -> Result<JdUt, ApiError> {
+        self.time_scale()?.to_ut(jd).map_err(ApiError::bad)
+    }
+
     fn local_to_jd(&self, text: &str) -> Result<JdUt, ApiError> {
         let jd = JdUt::from_iso(text).map_err(|_| ApiError::bad(format!("invalid date-time: {text}")))?;
-        Ok(jd.add_days(-self.offset_days()))
+        self.given(jd.value() - self.offset_days())
     }
 
     /// The moment asked about: `jd`, else `dt` less its offset, else now.
     pub fn jd(&self) -> Result<JdUt, ApiError> {
         match (self.jd, &self.dt) {
-            (Some(jd), _) if jd.is_finite() => Ok(JdUt(jd)),
+            (Some(jd), _) if jd.is_finite() => self.given(jd),
             (Some(_), _) => Err(ApiError::bad("invalid jd")),
             (None, Some(dt)) => self.local_to_jd(dt),
             (None, None) => Ok(JdUt(unix_millis_to_julian_day(Utc::now().timestamp_millis()))),
@@ -216,7 +269,7 @@ impl Params {
         match self.at.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             None => Ok(None),
             Some(text) => match text.parse::<f64>() {
-                Ok(jd) if jd.is_finite() => Ok(Some(JdUt(jd))),
+                Ok(jd) if jd.is_finite() => self.given(jd).map(Some),
                 Ok(_) => Err(ApiError::bad("invalid at")),
                 Err(_) => self.local_to_jd(text).map(Some),
             },
@@ -226,7 +279,7 @@ impl Params {
     /// The end of a range, if one was given: `jd2`, `dt2`, or the start plus `days`/`years`.
     pub fn jd_end(&self, start: JdUt) -> Result<Option<JdUt>, ApiError> {
         if let Some(jd) = self.jd2 {
-            return Ok(Some(JdUt(jd)));
+            return self.given(jd).map(Some);
         }
         if let Some(dt) = &self.dt2 {
             return self.local_to_jd(dt).map(Some);
@@ -258,7 +311,7 @@ impl Params {
     /// The historic moment of the transposed endpoints: `h_jd`, else `h_dt` less the offset.
     pub fn historic_jd(&self) -> Result<JdUt, ApiError> {
         match (self.h_jd, &self.h_dt) {
-            (Some(jd), _) if jd.is_finite() => Ok(JdUt(jd)),
+            (Some(jd), _) if jd.is_finite() => self.given(jd),
             (Some(_), _) => Err(ApiError::bad("invalid h_jd")),
             (None, Some(dt)) => self.local_to_jd(dt),
             (None, None) => Err(ApiError::bad("the historic moment is required: h_dt or h_jd")),

@@ -1657,3 +1657,84 @@ async fn greek_lots() {
     assert_eq!(get(&s, "/greek-lots?jd=2460000").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(get(&s, "/greek-lots?jd=2460000&loc=51.48,0&ps=helio").await.0, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn delta_t_and_terrestrial_time() {
+    let Some(s) = state() else { return };
+    // The core's answers, as they are.
+    let v = ok(&s, &format!("/delta-t?jd={JD}")).await;
+    let seconds = s.eph.delta_t(JD);
+    assert!(close(f(&v["delta_t"]), seconds) && (61.0..63.0).contains(&seconds), "{seconds}");
+    assert!(close(f(&v["jd_tt"]), s.eph.terrestrial_time(JD).value()));
+    assert!(close(f(&v["date"]["jd"]), JD));
+    assert_eq!((v["scale"].as_str(), v["basis"].as_str()), (Some("ut"), Some("observed")));
+    assert!(f(&v["observed_until"]["jd"]) > 2_461_000.0);
+
+    // A date given in Terrestrial Time is the same moment, and so the same answers.
+    let jd_tt = f(&v["jd_tt"]);
+    let back = ok(&s, &format!("/delta-t?jd={jd_tt}&scale=tt")).await;
+    assert!((f(&back["date"]["jd"]) - JD).abs() * 86_400.0 < 1e-3);
+    assert!((f(&back["jd_tt"]) - jd_tt).abs() * 86_400.0 < 1e-3);
+    assert_eq!(back["scale"].as_str(), Some("tt"));
+    let lng = |v: &Value| f(&v["bodies"][0]["lng"]);
+    let by_ut = ok(&s, &format!("/positions?jd={JD}&bodies=mo")).await;
+    let by_tt = ok(&s, &format!("/positions?jd={jd_tt}&scale=tt&bodies=mo")).await;
+    assert!((lng(&by_ut) - lng(&by_tt)).abs() < 1e-6, "{} {}", lng(&by_ut), lng(&by_tt));
+    // Read as Universal Time, the same number is a minute later: the Moon has moved on.
+    let later = ok(&s, &format!("/positions?jd={jd_tt}&bodies=mo")).await;
+    assert!((lng(&later) - lng(&by_ut)).abs() > 0.005);
+    // As a date-time, with an offset, and at the end of a range
+    let by_dt = ok(&s, "/delta-t?dt=1996-01-12T12:26:02&tzoh=1&scale=tt").await;
+    assert!((f(&by_dt["date"]["jd"]) - JD).abs() * 86_400.0 < 1.0);
+    let range = ok(&s, &format!("/moon-phases?jd={jd_tt}&jd2={}&scale=tt", jd_tt + 40.0)).await;
+    assert!((f(&range["end_date"]["jd"]) - (JD + 40.0)).abs() * 86_400.0 < 0.1);
+
+    // With scale=tt the date that heads an answer says how far it is from Terrestrial Time;
+    // without it, nothing is added.
+    for query in [format!("jd={JD}"), format!("jd={JD}&scale=ut")] {
+        let plain = ok(&s, &format!("/positions?{query}&bodies=mo")).await;
+        assert!(plain["date"]["delta_t"].is_null() && plain["date"]["jd_tt"].is_null(), "{query}");
+    }
+    let with_tt = ok(&s, &format!("/positions?jd={}&scale=tt&bodies=mo", f(&v["jd_tt"]))).await;
+    assert!((f(&with_tt["date"]["jd"]) - JD).abs() * 86_400.0 < 1e-3);
+    assert!((f(&with_tt["date"]["jd_tt"]) - f(&v["jd_tt"])).abs() < 1e-8);
+    assert!((f(&with_tt["date"]["delta_t"]) - f(&v["delta_t"])).abs() < 1e-6);
+
+    // What the value rests on
+    let old = ok(&s, "/delta-t?dt=1000-01-01").await;
+    assert_eq!(old["basis"].as_str(), Some("historical"));
+    assert!((f(&old["delta_t"]) - 1650.0).abs() < 2.0);
+    let future = ok(&s, "/delta-t?dt=2100-01-01").await;
+    assert_eq!(future["basis"].as_str(), Some("forecast"));
+    assert!((80.0..100.0).contains(&f(&future["delta_t"])), "{}", future["delta_t"]);
+    // Outside the supported range a date in Universal Time is still answered, and says so;
+    // one in Terrestrial Time is refused, here and for every calculation.
+    let (start, end) = (f(&v["range_start"]["jd"]), f(&v["range_end"]["jd"]));
+    assert!(start < 1_460_000.0 && end > 2_497_000.0, "{start} {end}");
+    for jd in [start - 400.0, end + 400.0] {
+        let beyond = ok(&s, &format!("/delta-t?jd={jd}")).await;
+        assert_eq!(beyond["basis"].as_str(), Some("extrapolated"));
+        for path in ["/delta-t", "/positions", "/houses"] {
+            let (status, body) = get(&s, &format!("{path}?jd={jd}&scale=tt&bodies=mo&loc=51.5,0")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {jd}");
+            assert!(body.to_string().contains("scale=tt is supported from"), "{body}");
+        }
+    }
+    assert_eq!(get(&s, &format!("/delta-t?jd={}&scale=tt", end - 400.0)).await.0, StatusCode::OK);
+    assert_eq!(get(&s, "/delta-t?dt=-0600-06-01&scale=tt").await.0, StatusCode::OK);
+    assert_eq!(get(&s, &format!("/moon-phases?jd={JD}&jd2={}&scale=tt", end + 400.0)).await.0, StatusCode::BAD_REQUEST);
+
+    assert_eq!(get(&s, &format!("/delta-t?jd={JD}&scale=tdb")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get(&s, &format!("/positions?jd={JD}&scale=tdb&bodies=mo")).await.0, StatusCode::BAD_REQUEST);
+
+    // Bulk records each say their own scale.
+    let records = serde_json::json!([
+        { "ref": "ut", "lat": 19.0, "lng": 72.8, "jd": JD },
+        { "ref": "tt", "lat": 19.0, "lng": 72.8, "jd": jd_tt, "scale": "tt" },
+        { "ref": "bad", "lat": 19.0, "lng": 72.8, "jd": JD, "scale": "tdb" },
+    ]);
+    let (status, v) = post(&s, "/bulk/charts?bodies=su", records).await;
+    assert_eq!((status, v["count"].as_u64(), v["errors"].as_array().unwrap().len()), (StatusCode::OK, Some(2), 1));
+    let jd = |i: usize| f(&v["charts"][i]["date"]["jd"]);
+    assert!((jd(0) - JD).abs() < 1e-9 && (jd(1) - JD).abs() * 86_400.0 < 1e-3);
+}

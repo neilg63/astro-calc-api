@@ -5,9 +5,10 @@
 //! the Unix time together. [`Json`] holds an answer back from being written out until
 //! [`format_times`], a layer over every route, has cut the times of its listings down to
 //! the one form asked for. The dates that head an answer (`date`, `start_date`, `end_date`
-//! and the like) stay whole.
+//! and the like) stay whole, and with `scale=tt` also say how far they are from
+//! Terrestrial Time.
 
-use astro_calc_core::JdUt;
+use astro_calc_core::{DeltaT, DeltaTModel, JdTt, JdUt};
 use axum::body::Body;
 use axum::extract::Request;
 use axum::middleware::Next;
@@ -146,16 +147,49 @@ impl IntoResponse for Json<Value> {
     }
 }
 
+/// Whether the dates of the request are in Terrestrial Time (`scale=tt`), in which case
+/// the dates that head the answer say how far they are from it. Without it ΔT is left out.
+fn wants_delta_t(query: Option<&str>) -> bool {
+    let named = query.unwrap_or_default().split('&').filter_map(|pair| pair.strip_prefix("scale=")).next_back();
+    named.is_some_and(|key| key.trim().eq_ignore_ascii_case("tt"))
+}
+
+/// Adds to each date that heads an answer what separates it from Terrestrial Time: `delta_t`,
+/// ΔT = TT − UT in seconds, and `jd_tt`, the same moment as a Julian Day in Terrestrial Time.
+/// The dates are `date` and any other key ending in `_date`, at the top of the answer and in
+/// each item of a list at the top of it, as in a bulk answer.
+fn write_delta_t(value: &mut Value) {
+    fn heads(object: &mut serde_json::Map<String, Value>) {
+        for (key, date) in object.iter_mut() {
+            let Some(jd) = (key == "date" || key.ends_with("_date")).then(|| date.get("jd").and_then(Value::as_f64)).flatten() else { continue };
+            let jd = JdUt(jd);
+            date["jd_tt"] = json!(JdTt::from_ut_with(jd, DeltaTModel::default()).value());
+            date["delta_t"] = json!(DeltaTModel::default().seconds(jd));
+        }
+    }
+    let Some(object) = value.as_object_mut() else { return };
+    heads(object);
+    for item in object.values_mut().filter_map(Value::as_array_mut).flatten() {
+        if let Some(item) = item.as_object_mut() {
+            heads(item);
+        }
+    }
+}
+
 /// The layer that writes each answer out, its times in the form `df` asks for.
 pub async fn format_times(request: Request, next: Next) -> Response {
     let format = match TimeFormat::from_query(request.uri().query()) {
         Ok(format) => format,
         Err(error) => return error.into_response(),
     };
+    let delta_t = wants_delta_t(request.uri().query());
     let mut response = next.run(request).await;
     match response.extensions_mut().remove::<Pending>() {
         Some(Pending(mut value)) => {
             write_times(&mut value, format);
+            if delta_t {
+                write_delta_t(&mut value);
+            }
             (response.status(), axum::Json(value)).into_response()
         }
         None => response,
@@ -204,6 +238,25 @@ mod tests {
         let all = written(TimeFormat::All);
         assert_eq!(all["bodies"][0]["rise"], moment(2_451_545.0));
         assert_eq!(all["items"][0], json!({ "jd": 2_451_545.0, "lng": 1.5 }));
+    }
+
+    #[test]
+    fn delta_t_with_the_dates_that_head_an_answer() {
+        assert!(wants_delta_t(Some("jd=1&scale=tt")) && wants_delta_t(Some("scale=TT")));
+        assert!(!wants_delta_t(None) && !wants_delta_t(Some("jd=1")) && !wants_delta_t(Some("scale=ut")) && !wants_delta_t(Some("xscale=tt")));
+        let mut v = json!({
+            "date": moment(2_451_545.0), "end_date": null, "start_date": moment(2_451_544.0),
+            "bodies": [{ "key": "su", "rise": moment(2_451_545.0) }],
+            "results": [{ "ref": "a", "date": moment(2_451_545.0) }],
+        });
+        write_delta_t(&mut v);
+        let delta_t = v["date"]["delta_t"].as_f64().unwrap();
+        assert!((delta_t - 63.83).abs() < 0.05, "{delta_t}");
+        assert!((v["date"]["jd_tt"].as_f64().unwrap() - 2_451_545.0 - delta_t / 86_400.0).abs() < 1e-9);
+        assert!(v["start_date"]["delta_t"].is_number() && v["results"][0]["date"]["jd_tt"].is_number());
+        // Not the times of a listing, nor a date that is absent
+        assert_eq!(v["bodies"][0]["rise"], moment(2_451_545.0));
+        assert!(v["end_date"].is_null());
     }
 
     #[test]

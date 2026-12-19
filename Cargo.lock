@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "astro-calc-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alphanumeric",
  "astro-calc-core",
@@ -53,12 +53,13 @@ dependencies = [
 
 [[package]]
 name = "astro-calc-core"
-version = "0.2.8"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfb0f5e78fdc64fbf4476d90150cc780b3e7d68201b2f697f9cd9f347f2582f6"
+checksum = "95dfbd86de85b15fddb0c48bf1ad2a243a89e943b3264bd94d92b0f50c0e10e7"
 dependencies = [
  "aspect360",
  "chrono",
+ "delta-t",
  "fuzzy-datetime",
  "julian_day_converter",
  "memmap2",
@@ -311,6 +312,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
 
 [[package]]
+name = "delta-t"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8eac17d54cd093092c78a0256e946621666c75b457f039fad66aca6f7ac8ac0"
+dependencies = [
+ "julian_day_converter",
+]
+
+[[package]]
 name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -420,9 +430,9 @@ dependencies = [
 
 [[package]]
 name = "fuzzy-datetime"
-version = "0.1.6"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89e6f885beefe4be97706b3bc772c346a0be8fa769bd10817ed8b43bcb511ce9"
+checksum = "baa1f2697bf6c176b89675f4cb82a2656bcbd3c0475cca7f96d1d8421d6e561b"
 dependencies = [
  "chrono",
  "simple-string-patterns",
@@ -597,9 +607,9 @@ dependencies = [
 
 [[package]]
 name = "julian_day_converter"
-version = "0.4.7"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdac8f5615378e3f728d19b34e241d4337e01fb5a60573dcd4382dc60889d686"
+checksum = "b903d0b9af5603749dfbb2fb60a31b20cd9ed6e1dda9ec0fc37b42d70295fce8"
 dependencies = [
  "chrono",
 ]
@@ -976,9 +986,9 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "spreadsheet-to-json"
-version = "0.5.4"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dcb88ebc5f6404a8aba1c8034f68c5672a7bc17e4b91fdae8bf03c0360ce9e4"
+checksum = "5d890e0217b6a9877559d9a61f1a013bbfea02cb959e1caed8eedb9b3e532078"
 dependencies = [
  "alphanumeric",
  "calamine",

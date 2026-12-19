@@ -1,6 +1,8 @@
 //! The records of a bulk request: a moment and a place each, alone or in pairs.
 
-use astro_calc_core::{ChartInput, GeoPos, JdUt};
+use astro_calc_core::{ChartInput, FromIsoString, GeoPos, JdUt};
+
+use crate::models::params::TimeScale;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -19,8 +21,10 @@ pub struct Record {
     /// Seconds `dt` is ahead of UTC: 3600 for +01:00, -18000 for -05:00, 19800 for +05:30.
     /// Any whole number of seconds within a day, so that local solar time can be given.
     pub tzo: Option<i64>,
-    /// Julian Day (UT); takes precedence over `dt`.
+    /// Julian Day; takes precedence over `dt`.
     pub jd: Option<f64>,
+    /// The time scale of `dt` or `jd`: `ut` (the default) or `tt`, Terrestrial Time.
+    pub scale: Option<String>,
     /// Anything the client wants back; also used by the `tags` filter.
     #[serde(default)]
     pub tags: Value,
@@ -30,6 +34,7 @@ impl Record {
     /// The record as the input of a calculation, under `key`. Fails if its date or place is
     /// missing or invalid.
     pub fn input(&self, key: usize) -> Result<ChartInput<usize>, String> {
+        let scale = TimeScale::parse(self.scale.as_deref())?;
         let jd = match (self.jd, &self.dt) {
             (Some(jd), _) if jd.is_finite() => JdUt(jd),
             (Some(_), _) => return Err("invalid jd".into()),
@@ -43,6 +48,7 @@ impl Record {
             }
             (None, None) => return Err("a date is required: dt or jd".into()),
         };
+        let jd = scale.to_ut(jd.value())?;
         let geo = GeoPos::new(self.lat, self.lng, self.alt).map_err(|e| format!("invalid location: {e}"))?;
         Ok(ChartInput::new(key, jd, geo))
     }

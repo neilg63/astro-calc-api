@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: AstroCalc API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Astronomical and astrological calculations over HTTP, built on `astro-calc-core`.
 
@@ -136,6 +136,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -174,6 +175,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -215,6 +217,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -254,6 +257,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -291,6 +295,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -328,6 +333,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -368,6 +374,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -423,6 +430,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -535,6 +543,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -568,6 +577,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -621,6 +631,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -654,6 +665,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -703,6 +715,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -730,6 +743,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -779,6 +793,41 @@ paths:
                         max_alt: { type: number, description: Geometric altitude at the upper transit }
         '400': { $ref: '#/components/responses/BadRequest' }
 
+  /delta-t:
+    get:
+      tags: [Rise and set]
+      summary: ΔT at a moment, with the moment in both time scales
+      description: |
+        How many seconds Terrestrial Time is ahead of Universal Time at a moment, and what
+        that value rests on. ΔT is observed from 1657 to `observed_until`; before then it
+        comes from models fitted to historical records, and after it is a forecast. The
+        supported range is `range_start` to `range_end`: 720 BC to a century past the last
+        observed value. A date given with `scale=tt` must lie within it.
+      operationId: getDeltaT
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+      responses:
+        '200':
+          description: ΔT and the moment in both scales
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { $ref: '#/components/schemas/Moment' }
+                  scale: { type: string, enum: [ut, tt], description: The scale the request was written in }
+                  jd_tt: { type: number, description: Julian Day of the moment in Terrestrial Time }
+                  delta_t: { type: number, description: Seconds Terrestrial Time is ahead of Universal Time }
+                  basis: { type: string, enum: [historical, observed, forecast, extrapolated], description: What the value rests on }
+                  observed_until: { $ref: '#/components/schemas/Moment' }
+                  range_start: { $ref: '#/components/schemas/Moment' }
+                  range_end: { $ref: '#/components/schemas/Moment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
   /solar-time:
     get:
       tags: [Rise and set]
@@ -792,6 +841,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
         - $ref: '#/components/parameters/locRequired'
@@ -857,6 +907,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -932,6 +983,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1005,6 +1057,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1053,6 +1106,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1121,6 +1175,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1171,6 +1226,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1227,6 +1283,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1293,6 +1350,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1348,6 +1406,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1405,6 +1464,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1515,6 +1575,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1575,6 +1636,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1675,6 +1737,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1728,6 +1791,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1761,6 +1825,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/tzos'
         - $ref: '#/components/parameters/tzom'
         - $ref: '#/components/parameters/tzoh'
@@ -1850,6 +1915,7 @@ paths:
         - $ref: '#/components/parameters/prog'
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/bulkPs'
         - $ref: '#/components/parameters/aya'
         - $ref: '#/components/parameters/sid'
@@ -1881,6 +1947,7 @@ paths:
         - $ref: '#/components/parameters/prog'
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/bulkPs'
         - $ref: '#/components/parameters/aya'
         - $ref: '#/components/parameters/sid'
@@ -1929,6 +1996,7 @@ paths:
         - $ref: '#/components/parameters/prog'
         - $ref: '#/components/parameters/dt'
         - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
         - $ref: '#/components/parameters/bulkPs'
         - $ref: '#/components/parameters/aya'
         - $ref: '#/components/parameters/sid'
@@ -2153,9 +2221,20 @@ components:
     jd:
       name: jd
       in: query
-      description: Julian Day (UT). Takes precedence over `dt` and ignores the offsets.
+      description: Julian Day, in the scale of `scale`. Takes precedence over `dt` and ignores the offsets.
       schema: { type: number }
       example: 2450094.975694
+    scale:
+      name: scale
+      in: query
+      description: |
+        The time scale of every date in the request: `ut` (Universal Time) or `tt`
+        (Terrestrial Time, ahead of Universal Time by ΔT). The dates of a response are
+        always in Universal Time; with `tt`, those that head it (`date`, `start_date`,
+        `end_date`) also carry `jd_tt`, the Julian Day in Terrestrial Time, and `delta_t`,
+        TT − UT in seconds. `tt` is refused with a 400 outside the supported range of
+        ΔT, which `/delta-t` gives: 720 BC to a century past the last observed value.
+      schema: { type: string, enum: [ut, tt], default: ut }
     tzos:
       name: tzos
       in: query

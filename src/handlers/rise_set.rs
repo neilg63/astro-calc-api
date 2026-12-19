@@ -60,6 +60,30 @@ pub async fn solar_time(State(app): App, Q(q): Q) -> Reply {
     })))
 }
 
+/// `/delta-t`: ΔT at a moment, and the moment in both time scales.
+///
+/// `delta_t` is how many seconds Terrestrial Time is ahead of Universal Time. `date` is the
+/// moment in Universal Time and `jd_tt` its Julian Day in Terrestrial Time, whichever of
+/// the two `scale` says the request was written in. `basis` says what the value rests on:
+/// `historical` (a model fitted to old records), `observed`, `forecast` (up to a century
+/// past the last observed value, whose moment is `observed_until`) or `extrapolated`
+/// (outside the supported range, `range_start` to `range_end`). A date given with
+/// `scale=tt` must lie within that range.
+pub async fn delta_t(State(app): App, Q(q): Q) -> Reply {
+    let jd = q.jd()?;
+    let model = app.eph.delta_t_model();
+    Ok(Json(json!({
+        "date": moment(jd.value()),
+        "scale": q.time_scale()?.key(),
+        "jd_tt": app.eph.terrestrial_time(jd).value(),
+        "delta_t": app.eph.delta_t(jd),
+        "basis": model.basis(jd).key(),
+        "observed_until": moment(model.observed_until().value()),
+        "range_start": moment(model.range().0.value()),
+        "range_end": moment(model.range().1.value()),
+    })))
+}
+
 /// The most steps to a day `/rise-set-events` may be asked for.
 const MAX_DAY_STEPS: u32 = 1_440;
 

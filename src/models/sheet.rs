@@ -7,7 +7,7 @@ use alphanumeric::{DecimalSeparator, detect_column_format};
 use axum::http::StatusCode;
 use chrono::NaiveDateTime;
 use fuzzy_datetime::{DateOptions, DateOrder, TimeOptions, detect_date_format_from_list, fuzzy_to_datetime, fuzzy_to_datetime_with_time_opts, fuzzy_to_time_string};
-use julian_day_converter::JulianDay;
+use julian_day_converter::ToJulianDay;
 use serde_json::{Map, Value, json};
 use spreadsheet_to_json::{DateTimeMode, OptionSet, process_spreadsheet_direct};
 

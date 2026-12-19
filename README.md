@@ -51,7 +51,8 @@ All parameters are optional query-string values; each endpoint uses the ones tha
 | Parameter | Meaning |
 |---|---|
 | `dt` | Date-time `YYYY-MM-DDThh:mm:ss`, or any leading part (`1990-08-23T12`, `1990-08-23`). UTC unless an offset is given. Defaults to now. |
-| `jd` | Julian Day (UT). Takes precedence over `dt` and ignores the offsets. |
+| `jd` | Julian Day. Takes precedence over `dt` and ignores the offsets. |
+| `scale` | The time scale of every date in the request: `ut` (Universal Time, the default) or `tt` (Terrestrial Time). See [Time scales](#time-scales). |
 | `tzos` | Offset of `dt` from UTC in seconds, east positive (`tzs` is an alias). |
 | `tzom` | The same offset in minutes. |
 | `tzoh` | The same offset in hours; fractions allowed (`5.5`). |
@@ -266,6 +267,7 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/rise-sets` | The same, with lowest and highest altitude, day by day | place, `bodies`, `days`, `pdays`, `ref`, rise/set options |
 | `/rise-set-events` | Each body's path over the place for the local day and 12 hours either side, as events with altitude and azimuth | place, `bodies`, `num`, `interval`, `ref`, rise/set options |
 | `/solar-time` | Solar noon, the equation of time and apparent solar time at a place, with the local day's rise, set and transits of the Sun and Moon | place, rise/set options |
+| `/delta-t` | ΔT at a moment, with the moment in Universal Time and in Terrestrial Time | |
 | `/transposed-positions` | Each body's place at a historic moment, carried into the sky of the date, in all three coordinate systems | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps` |
 | `/transposed-transits` | Rise, set and meridian transits of those transposed places, day by day | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps`, `days`, `pdays`, `ref`, rise/set options |
 | `/stations` | Current speed and retrograde stations | `bodies`, `num`, `before`, or a range |
@@ -441,6 +443,41 @@ involved, so places near the date line need no special care.
 /timeline?dt=2024-11-04T05:00:00&loc=-36.85,174.76&bodies=su,mo&days=2&pd=24&ref=mc
 /rise-sets?dt=2024-11-04T05:00:00&loc=-36.85,174.76&days=7&pdays=0&ref=ic
 ```
+
+### Time scales
+
+Dates are in Universal Time unless `scale=tt` says they are in Terrestrial Time.
+
+- **Universal Time** follows the rotation of the Earth. Civil date-times are in it, to within a second.
+- **Terrestrial Time** is the uniform scale that ephemerides are tabulated in. It is ahead of Universal Time by ΔT: about 69 seconds now, half an hour in the year 1000, hours in antiquity.
+
+`scale=tt` applies to every date of the request: `jd`, `dt`, `jd2`, `dt2`, `at`, `h_jd` and `h_dt`. Offsets apply as usual. The dates of a response are always in Universal Time, so the `date` that heads it shows the moment the request was read as. In a bulk request each record may carry its own `scale`.
+
+Use it for a moment known in Terrestrial Time, such as one taken from an ephemeris service or a table of eclipses.
+
+**ΔT in a response.** With `scale=tt`, each date that heads the response (`date`, `start_date`, `end_date` and the like) also says how it relates to Terrestrial Time:
+
+```json
+"date": { "jd": 2451544.999261232, "utc": "2000-01-01T11:58:56Z", "unix": 946727936, "jd_tt": 2451545.0, "delta_t": 63.83 }
+```
+
+`delta_t` is ΔT = TT − UT in seconds, and `jd_tt` the moment as a Julian Day in Terrestrial Time: the value the request gave. Without `scale=tt` neither is included, and the times of listings are never changed. For ΔT at a date in Universal Time, ask `/delta-t`.
+
+`scale=tt` is accepted only within the supported range of ΔT, which `/delta-t` gives as `range_start` and `range_end`: from 720 BC to a century past the last observed value. Outside it the request is refused with a 400, because the two scales cannot be related there with any confidence. A date in Universal Time is answered at any date the ephemeris covers, as before.
+
+`/delta-t` gives ΔT at a moment:
+
+| Field | Meaning |
+|---|---|
+| `date` | The moment in Universal Time |
+| `scale` | The scale the request was written in: `ut` or `tt` |
+| `jd_tt` | The Julian Day of the moment in Terrestrial Time |
+| `delta_t` | Seconds Terrestrial Time is ahead of Universal Time |
+| `basis` | What the value rests on: `historical` (a model fitted to old records, 720 BC to 1657), `observed`, `forecast` (up to a century past the last observed value) or `extrapolated` (outside the supported range) |
+| `observed_until` | The moment of the last observed value |
+| `range_start`, `range_end` | The supported range: 720 BC to a century past the last observed value |
+
+ΔT is measured, not computed, so it is exact only where it has been observed. Models of the distant past differ by minutes, and a forecast grows less sure with every year.
 
 ### Tithis and karanas
 
