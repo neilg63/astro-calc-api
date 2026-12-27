@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::handlers::common::blocking;
 use crate::handlers::{App, Q, Reply, bulk};
+use crate::harmonic::AspectHarmonic;
 use crate::limits::Limits;
 use crate::models::mapping::{Mapping, Target, suggest};
 use crate::models::record::Record;
@@ -204,16 +205,16 @@ pub async fn charts(State(app): App, Q(q): Q, limits: Limits, form: Multipart) -
 }
 
 /// `POST /bulk/aspects/pairs/sheet`: `/bulk/aspects/pairs` where each row holds a pair.
-pub async fn aspects_pairs(State(app): App, Q(q): Q, limits: Limits, form: Multipart) -> Reply {
+pub async fn aspects_pairs(State(app): App, Q(q): Q, limits: Limits, harmonic: AspectHarmonic, form: Multipart) -> Reply {
     let upload = upload(form, limits.upload_bytes(app.max_spreadsheet_bytes)).await?;
     let (read, _, about) = items(&upload, Target::Pairs, limits.records() / 2).await?;
-    with_sheet(bulk::pairs_of(app, q, limits, values(read.items), read.errors).await, about)
+    with_sheet(bulk::pairs_of(app, q, limits, harmonic, values(read.items), read.errors).await, about)
 }
 
 /// `POST /bulk/aspects/one-to-many/sheet`: `/bulk/aspects/one-to-many` with the targets
 /// from a spreadsheet. The source is the form's `source` part, a record as JSON; without
 /// one it is a row of the sheet, the mapping's `source_row` or else the first with a record.
-pub async fn aspects_one_to_many(State(app): App, Q(q): Q, limits: Limits, form: Multipart) -> Reply {
+pub async fn aspects_one_to_many(State(app): App, Q(q): Q, limits: Limits, harmonic: AspectHarmonic, form: Multipart) -> Reply {
     let upload = upload(form, limits.upload_bytes(app.max_spreadsheet_bytes)).await?;
     let (mut read, _, mut about) = items(&upload, Target::OneToMany, limits.records()).await?;
     let source_row = upload.mapping.as_ref().and_then(|m| m.source_row);
@@ -231,13 +232,13 @@ pub async fn aspects_one_to_many(State(app): App, Q(q): Q, limits: Limits, form:
         }
     };
     let source: Record = serde_json::from_value(source).map_err(|e| ApiError::bad(format!("invalid source: {e}")))?;
-    with_sheet(bulk::one_to_many_of(app, q, limits, source, values(read.items), read.errors).await, about)
+    with_sheet(bulk::one_to_many_of(app, q, limits, harmonic, source, values(read.items), read.errors).await, about)
 }
 
 /// `POST /bulk/aspects/many-to-many/sheet`: `/bulk/aspects/many-to-many` for the rows of a
 /// spreadsheet.
-pub async fn aspects_many_to_many(State(app): App, Q(q): Q, limits: Limits, form: Multipart) -> Reply {
+pub async fn aspects_many_to_many(State(app): App, Q(q): Q, limits: Limits, harmonic: AspectHarmonic, form: Multipart) -> Reply {
     let upload = upload(form, limits.upload_bytes(app.max_spreadsheet_bytes)).await?;
     let (read, _, about) = items(&upload, Target::ManyToMany, limits.records()).await?;
-    with_sheet(bulk::many_to_many_of(app, q, limits, values(read.items), read.errors).await, about)
+    with_sheet(bulk::many_to_many_of(app, q, limits, harmonic, values(read.items), read.errors).await, about)
 }

@@ -4,6 +4,7 @@ use astro_calc_core::{Body, CoordSystem, GeoPos, JdUt, Perspective, to_sidereal}
 use axum::extract::State;
 use serde_json::{Value, json};
 
+use crate::harmonic::AspectHarmonic;
 use crate::error::ApiError;
 use crate::handlers::common::{Combined, ayanamsha_values, longitude_ayanamsha, ps_label, seen_from};
 use crate::handlers::json::{angles_json, body_json, cs_key, ext_json, geo_json, keyless, pheno_json, ps_key};
@@ -203,20 +204,30 @@ pub async fn pheno(State(app): App, Q(q): Q) -> Reply {
     Ok(Json(json!({ "date": moment(jd.value()), "bodies": list })))
 }
 
-/// `/aspects`: every aspect between the bodies at one moment, by ecliptic longitude.
-pub async fn aspects(State(app): App, Q(q): Q) -> Reply {
+/// `/aspects`: every aspect between the bodies at one moment, by ecliptic longitude. With
+/// `aya` the longitudes are sidereal: that moves no aspect, but it does move where each
+/// body stands in a harmonic.
+pub async fn aspects(State(app): App, Q(q): Q, harmonic: AspectHarmonic) -> Reply {
     let (jd, ps) = (q.jd()?, q.perspective()?);
     // Aspects are measured along the ecliptic, so Local Space falls back to topocentric.
     let ps = if ps == Perspective::LocalSpaceHorizon { Perspective::Topocentric } else { ps };
     let geo = if ps.needs_location() { q.require_geo()? } else { q.geo()?.unwrap_or_default() };
     let bodies = q.body_list(ps, &Body::DEFAULT_BODIES)?;
     let targets = q.aspect_orbs()?;
-    let list = app.eph.calc_positions(&bodies, jd, geo, CoordSystem::Ecliptic, ps)?;
+    let mut list = app.eph.calc_positions(&bodies, jd, geo, CoordSystem::Ecliptic, ps)?;
+    let (aya, ayanamsha) = longitude_ayanamsha(&app, &q, jd)?;
+    if let Some(offset) = ayanamsha.get("value").and_then(|v| v.as_f64()) {
+        for p in &mut list {
+            p.lng = to_sidereal(p.lng, offset);
+        }
+    }
+    // In a harmonic the aspects are those of the longitudes multiplied by it round the circle.
+    let lngs: Vec<f64> = list.iter().map(|p| astro_calc_core::harmonic_longitude(p.lng, harmonic.multiplier())).collect();
     let mut found = Vec::new();
     for (i, a) in list.iter().enumerate() {
-        for b in &list[i + 1..] {
-            let separation = astro_calc_core::separation(a.lng, b.lng);
-            for m in astro_calc_core::match_aspects(a.lng, b.lng, &targets) {
+        for (b, &lng_b) in list.iter().zip(&lngs).skip(i + 1) {
+            let separation = astro_calc_core::separation(lngs[i], lng_b);
+            for m in astro_calc_core::match_aspects(lngs[i], lng_b, &targets) {
                 found.push(json!({
                     "a": a.body.to_string(), "b": b.body.to_string(),
                     "aspect": m.target(), "orb": m.orb(), "divergence": separation - m.target(),
@@ -225,10 +236,22 @@ pub async fn aspects(State(app): App, Q(q): Q) -> Reply {
             }
         }
     }
-    Ok(Json(json!({
+    let mut reply = json!({
         "date": moment(jd.value()), "ps": ps_key(ps),
         "targets": targets.iter().map(|t| json!({ "angle": t.target(), "orb": t.orb() })).collect::<Vec<_>>(),
         "bodies": list.iter().map(|p| json!({ "key": p.body.to_string(), "lng": p.lng })).collect::<Vec<_>>(),
         "aspects": found,
-    })))
+    });
+    if aya.is_some() {
+        reply["sidereal"] = json!(true);
+        reply["ayanamsha"] = ayanamsha;
+    }
+    // Given only when it changes the answer, with each body's longitude in the harmonic.
+    if !harmonic.is_first() {
+        reply["harmonic"] = json!(harmonic.multiplier());
+        for (body, lng) in reply["bodies"].as_array_mut().into_iter().flatten().zip(&lngs) {
+            body["harmonic_lng"] = json!(lng);
+        }
+    }
+    Ok(Json(reply))
 }

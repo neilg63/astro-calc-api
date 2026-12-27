@@ -10,6 +10,7 @@
 pub mod config;
 pub mod error;
 pub mod handlers;
+pub mod harmonic;
 pub mod limits;
 pub mod models;
 pub mod reply;

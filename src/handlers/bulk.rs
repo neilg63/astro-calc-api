@@ -18,6 +18,7 @@ use crate::error::ApiError;
 use crate::handlers::common::blocking;
 use crate::handlers::json::{body_json, geo_json, ps_key};
 use crate::handlers::{App, Q, Reply};
+use crate::harmonic::AspectHarmonic;
 use crate::limits::Limits;
 use crate::models::params::Params;
 use crate::models::record::{Pair, Record};
@@ -89,10 +90,10 @@ fn perspective(q: &Params) -> Result<Perspective, ApiError> {
 
 /// Aspect criteria from the query string: `bodies` for chart A, `bodies2` for chart B
 /// (default: the same), `aspects`/`orb`, `aya` with `sid=1`, and `prog` with a date.
-fn criteria(q: &Params) -> Result<AspectCriteria, ApiError> {
+fn criteria(q: &Params, harmonic: AspectHarmonic) -> Result<AspectCriteria, ApiError> {
     let bodies_a = q.bodies(&Body::LUMINARIES_AND_PLANETS)?;
     let bodies_b = q.bodies2()?.unwrap_or_else(|| bodies_a.clone());
-    let mut criteria = AspectCriteria::new(&bodies_a, &bodies_b, &q.aspect_orbs()?);
+    let mut criteria = AspectCriteria::new(&bodies_a, &bodies_b, &q.aspect_orbs()?).in_harmonic(harmonic.multiplier());
     criteria.perspective = perspective(q)?;
     criteria.ayanamsha = sidereal(q)?;
     if let Some((kind_a, kind_b)) = q.progressed()? {
@@ -117,6 +118,10 @@ fn criteria_json(c: &AspectCriteria) -> Value {
         "bodies": keys(&c.bodies_a), "bodies2": keys(&c.bodies_b),
         "targets": c.aspects.iter().map(|t| json!({ "angle": t.target(), "orb": t.orb() })).collect::<Vec<_>>(),
     });
+    // Given only when it changes the answer: the longitudes of the hits are then those of the harmonic.
+    if c.harmonic != 1.0 {
+        v["harmonic"] = json!(c.harmonic);
+    }
     if let Some(at) = c.at {
         v["progressed"] = json!({ "date": moment(at.value()), "a": kind(c.kind_a), "b": kind(c.kind_b) });
     }
@@ -177,14 +182,14 @@ pub(crate) async fn charts_of(app: Arc<AppState>, q: Params, limits: Limits, ite
 }
 
 /// `POST /bulk/aspects/pairs`: aspects within each given pair of records.
-pub async fn aspects_pairs(State(app): App, Q(q): Q, limits: Limits, pairs: Body_) -> Reply {
-    pairs_of(app, q, limits, list_items(body(pairs)?)?, Vec::new()).await
+pub async fn aspects_pairs(State(app): App, Q(q): Q, limits: Limits, harmonic: AspectHarmonic, pairs: Body_) -> Reply {
+    pairs_of(app, q, limits, harmonic, list_items(body(pairs)?)?, Vec::new()).await
 }
 
-pub(crate) async fn pairs_of(app: Arc<AppState>, q: Params, limits: Limits, items: Vec<Value>, mut errors: Vec<Value>) -> Reply {
+pub(crate) async fn pairs_of(app: Arc<AppState>, q: Params, limits: Limits, harmonic: AspectHarmonic, items: Vec<Value>, mut errors: Vec<Value>) -> Reply {
     let pairs: Vec<Pair> = parse_items(items, &mut errors);
     check_size(pairs.len() * 2, limits.records())?;
-    let criteria = criteria(&q)?;
+    let criteria = criteria(&q, harmonic)?;
     blocking(move || {
         // Keys are the pair's index; a pair with an invalid record is reported and left out.
         let mut inputs = Vec::with_capacity(pairs.len());
@@ -222,7 +227,7 @@ fn is_calculable(app: &AppState, record: &Record, criteria: &AspectCriteria) -> 
 }
 
 /// `POST /bulk/aspects/one-to-many`: aspects between `source` and each record of `target`.
-pub async fn aspects_one_to_many(State(app): App, Q(q): Q, limits: Limits, request: Body_) -> Reply {
+pub async fn aspects_one_to_many(State(app): App, Q(q): Q, limits: Limits, harmonic: AspectHarmonic, request: Body_) -> Reply {
     let mut request = body(request)?;
     let source = match request["source"].take() {
         Value::Null => return Err(ApiError::bad("a record is required under \"source\"")),
@@ -232,13 +237,13 @@ pub async fn aspects_one_to_many(State(app): App, Q(q): Q, limits: Limits, reque
         (Value::Array(items), _) | (_, Value::Array(items)) => items,
         _ => return Err(ApiError::bad("a list of records is required under \"target\"")),
     };
-    one_to_many_of(app, q, limits, source, targets, Vec::new()).await
+    one_to_many_of(app, q, limits, harmonic, source, targets, Vec::new()).await
 }
 
-pub(crate) async fn one_to_many_of(app: Arc<AppState>, q: Params, limits: Limits, source: Record, targets: Vec<Value>, mut errors: Vec<Value>) -> Reply {
+pub(crate) async fn one_to_many_of(app: Arc<AppState>, q: Params, limits: Limits, harmonic: AspectHarmonic, source: Record, targets: Vec<Value>, mut errors: Vec<Value>) -> Reply {
     let target: Vec<Record> = parse_items(targets, &mut errors);
     check_size(target.len(), limits.records())?;
-    let criteria = criteria(&q)?;
+    let criteria = criteria(&q, harmonic)?;
     let filter = q.tag_filter()?;
     let source_input = source.input(usize::MAX).map_err(|m| ApiError::bad(format!("source: {m}")))?;
     blocking(move || {
@@ -262,13 +267,13 @@ pub(crate) async fn one_to_many_of(app: Arc<AppState>, q: Params, limits: Limits
 }
 
 /// `POST /bulk/aspects/many-to-many`: aspects between every two records of one list.
-pub async fn aspects_many_to_many(State(app): App, Q(q): Q, limits: Limits, records: Body_) -> Reply {
-    many_to_many_of(app, q, limits, list_items(body(records)?)?, Vec::new()).await
+pub async fn aspects_many_to_many(State(app): App, Q(q): Q, limits: Limits, harmonic: AspectHarmonic, records: Body_) -> Reply {
+    many_to_many_of(app, q, limits, harmonic, list_items(body(records)?)?, Vec::new()).await
 }
 
-pub(crate) async fn many_to_many_of(app: Arc<AppState>, q: Params, limits: Limits, items: Vec<Value>, mut errors: Vec<Value>) -> Reply {
+pub(crate) async fn many_to_many_of(app: Arc<AppState>, q: Params, limits: Limits, harmonic: AspectHarmonic, items: Vec<Value>, mut errors: Vec<Value>) -> Reply {
     let records: Vec<Record> = parse_items(items, &mut errors);
-    let criteria = criteria(&q)?;
+    let criteria = criteria(&q, harmonic)?;
     let filter = q.tag_filter()?;
     blocking(move || {
         let inputs = inputs(&records, &filter, &mut errors);
