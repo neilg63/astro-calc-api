@@ -156,10 +156,13 @@ pub struct Params {
     /// How the times of the response are written: `jd` (the default), `iso`, `unix` or
     /// `all`. Read by the layer that writes every answer out: see `reply`.
     pub df: Option<String>,
-    /// How many items to return, and how many before the date.
+    /// How many items to return (`next` is the same), and how many before the date
+    /// (`before`, or `prev`).
+    #[serde(alias = "next")]
     pub num: Option<u32>,
     /// Which eclipses `/eclipses` looks for: `solar`, `lunar` or `all`.
     pub kind: Option<String>,
+    #[serde(alias = "prev")]
     pub before: Option<u8>,
     /// Aspect definitions as `angle:orb` pairs, e.g. `0:8,60:6,90:8`; or one `orb` for the
     /// default aspects.

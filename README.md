@@ -272,8 +272,8 @@ In `/timeline` every item has its Julian Day once, as `jd`, and the same blocks:
 | `/transposed-transits` | Rise, set and meridian transits of those transposed places, day by day | place, `h_dt` or `h_jd`, historic place, `bodies`, `ps`, `days`, `pdays`, `ref`, rise/set options |
 | `/stations` | Current speed and retrograde stations | `bodies`, `num`, `before`, or a range |
 | `/moon-phases` | The next lunar phases, with the Moon's longitude at each | `num`, or a range; `ps`, `aya` |
-| `/eclipses` | Eclipses of the Sun and the Moon, with how each is seen from a place if one is given | `num`, or a range; `kind`, place |
-| `/solar-transits` | Bodies crossing the Sun's disc as seen from the centre of the Earth, the Moon or a planet | `num`, or a range; `ps`, `bodies` |
+| `/eclipses` | Eclipses of the Sun and the Moon, with how each is seen from a place if one is given | `num` and `before`, or a range; `bodies` or `kind`, place |
+| `/solar-transits` | Bodies crossing the Sun's disc as seen from the centre of the Earth, the Moon or a planet | `num` and `before`, or a range; `ps`, `bodies` |
 | `/tithis` | The lunar days of the Indian calendar, when each begins and the Moon's longitude then | `num`, or a range; `karanas`, `aya` |
 | `/nakshatra` | The lunar mansion of the Moon (the birth star) or of other bodies | `bodies`, `aya`, place for `as` |
 | `/nakshatras` | The nakshatras a body passes through, with the moment it enters each | `bodies`, `aya`, `num` or an end date |
@@ -328,7 +328,16 @@ moon, 4 last quarter) and `lng`, the Moon's ecliptic longitude at that moment: t
 sidereal when `aya` names an ayanamsha.
 
 `/eclipses` lists the eclipses of the Sun and the Moon: the next `num` (4 unless given, at
-most 200), or all those in a span of up to a century. `kind` is `solar`, `lunar` or `all`.
+most 200), or all those in a span of up to a century; `before` adds the last few before the
+date, ahead of the rest. `next` and `prev` are other names for `num` and `before`, here and
+wherever those are read. `bodies` names what is eclipsed, `su`, `mo` or both; `kind` says
+the same as `solar`, `lunar` or `all`.
+
+```
+/eclipses?bodies=su,mo&dt=2026-12-28T12:00:00&next=2&prev=1
+/eclipses?bodies=su&dt=2026-12-28T12:00:00&years=5
+```
+
 Each has `kind`, `type`, the time it is greatest and `gamma`: how far the axis of the shadow
 passes from the centre of the Earth, or the Moon from the axis of the Earth's shadow, in
 radii of the Earth, positive to the north.
@@ -352,7 +361,8 @@ those looked for; without it, every planet that can come between that vantage po
 Sun. The Earth (`ea`) and the Moon (`mo`) cross the Sun from Mars and beyond, and the Earth
 from the Moon, when they are named. From the Earth the Moon is not among them: that is a
 solar eclipse. The search gives the next `num` (4 unless given) within five centuries, or
-all those in a span of up to five centuries, and stops where the ephemeris does.
+all those in a span of up to five centuries, with the last `before` ahead of them, and stops
+where the ephemeris does.
 
 Each has `key`, the time it is greatest, and:
 

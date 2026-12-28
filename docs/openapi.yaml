@@ -1234,8 +1234,12 @@ paths:
         - $ref: '#/components/parameters/tzoh'
         - name: num
           in: query
-          description: How many to find, when no end date is given
+          description: How many to find, when no end date is given; next is the same
           schema: { type: integer, default: 4, maximum: 200 }
+        - name: before
+          in: query
+          description: How many of those before the date to list first; prev is the same
+          schema: { type: integer, default: 0, maximum: 200 }
         - $ref: '#/components/parameters/dt2'
         - $ref: '#/components/parameters/jd2'
         - $ref: '#/components/parameters/days'
@@ -1243,6 +1247,10 @@ paths:
         - name: kind
           in: query
           schema: { type: string, enum: [all, solar, lunar], default: all }
+        - name: bodies
+          in: query
+          description: The body eclipsed, in place of kind. su, mo or both.
+          schema: { type: string }
         - $ref: '#/components/parameters/loc'
         - $ref: '#/components/parameters/lat'
         - $ref: '#/components/parameters/lng'
@@ -1300,8 +1308,12 @@ paths:
         - $ref: '#/components/parameters/tzoh'
         - name: num
           in: query
-          description: How many to find, when no end date is given
+          description: How many to find, when no end date is given; next is the same
           schema: { type: integer, default: 4, maximum: 200 }
+        - name: before
+          in: query
+          description: How many of those before the date to list first; prev is the same
+          schema: { type: integer, default: 0, maximum: 200 }
         - $ref: '#/components/parameters/dt2'
         - $ref: '#/components/parameters/jd2'
         - $ref: '#/components/parameters/days'

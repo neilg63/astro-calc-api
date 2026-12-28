@@ -1787,3 +1787,29 @@ async fn eclipses_and_bodies_crossing_the_sun() {
         assert_eq!(get(&state, bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
     }
 }
+
+#[tokio::test]
+async fn eclipses_before_and_after_a_date() {
+    let Some(state) = state() else { return };
+    // Round 2026-12-28: the lunar eclipse of 28 August before it, then the annular and penumbral eclipses of February 2027.
+    let round = ok(&state, "/eclipses?bodies=su,mo&dt=2026-12-28T12:00:00&next=2&prev=1&df=iso").await;
+    assert_eq!((round["count"].as_u64(), round["kind"].as_str()), (Some(3), Some("all")), "{round}");
+    let when: Vec<&str> = round["eclipses"].as_array().unwrap().iter().map(|e| &e["utc"].as_str().unwrap()[..10]).collect();
+    assert_eq!(when, ["2026-08-28", "2027-02-06", "2027-02-20"]);
+    // `num` and `before` are the same parameters.
+    assert_eq!(ok(&state, "/eclipses?dt=2026-12-28T12:00:00&num=2&before=1&df=iso").await["eclipses"], round["eclipses"]);
+    // One body, and a span with those before it.
+    let solar = ok(&state, "/eclipses?bodies=su&dt=2026-12-28T12:00:00&years=5&prev=2&df=iso").await;
+    let list = solar["eclipses"].as_array().unwrap();
+    assert!(solar["kind"] == "solar" && list.iter().all(|e| e["kind"] == "solar") && list[1]["utc"].as_str().unwrap().starts_with("2026-08-12"), "{solar}");
+    assert!(list.len() >= 11 && list.windows(2).all(|w| w[0]["utc"].as_str() < w[1]["utc"].as_str()));
+    assert_eq!(ok(&state, "/eclipses?bodies=mo&jd=2461403&next=1").await["kind"].as_str(), Some("lunar"));
+    assert_eq!(get(&state, "/eclipses?bodies=su,mo,ve").await.0, StatusCode::BAD_REQUEST);
+    // Transits: the last two of Mercury before the date, and the next.
+    let mercury = ok(&state, "/solar-transits?bodies=me&dt=2026-12-28T12:00:00&next=1&prev=2&df=iso").await;
+    let when: Vec<&str> = mercury["transits"].as_array().unwrap().iter().map(|e| &e["utc"].as_str().unwrap()[..10]).collect();
+    assert_eq!(when, ["2016-05-09", "2019-11-11", "2032-11-13"]);
+    // The stations still count theirs the same way.
+    let stations = ok(&state, "/stations?bodies=me&jd=2461403&next=2&prev=1").await;
+    assert_eq!(stations["bodies"][0]["stations"].as_array().unwrap().len(), 3);
+}

@@ -74,14 +74,20 @@ fn lunar_json(e: &LunarEclipse, eph: &Ephemeris, geo: Option<GeoPos>) -> Result<
 /// `/eclipses`: the eclipses of the Sun and the Moon from a moment on.
 ///
 /// `dt` or `jd` is where the search starts (now without either). It runs to `dt2`, `jd2` or
-/// for `days` or `years`, or else until `num` eclipses are found (4 unless given). `kind`
-/// is `solar`, `lunar` or `all`. With a place (`loc`), each eclipse also says how it is
+/// for `days` or `years`, or else until `num` eclipses are found (4 unless given; `next` is
+/// the same), preceded by the last `before` (or `prev`) of them. `kind` is `solar`, `lunar`
+/// or `all`, or `bodies` names the body eclipsed: `su`, `mo` or both. With a place (`loc`), each eclipse also says how it is
 /// seen from there.
 pub async fn eclipses(State(app): App, Q(q): Q) -> Reply {
     let jd = q.jd()?;
     let end = q.jd_end(jd)?;
     let geo = q.geo()?;
-    let choice = EclipseChoice::parse(q.kind.as_deref()).map_err(ApiError::bad)?;
+    let choice = match (q.kind.as_deref(), q.bodies.as_deref()) {
+        (Some(kind), _) => EclipseChoice::parse(Some(kind)).map_err(ApiError::bad)?,
+        (None, Some(_)) => eclipsed(&q.bodies(&[])?)?,
+        (None, None) => EclipseChoice::All,
+    };
+    let before = usize::from(q.before.unwrap_or(0)).min(MAX_EVENTS as usize);
     let num = q.num.unwrap_or(DEFAULT_EVENTS).clamp(1, MAX_EVENTS) as usize;
     if let Some(end) = end
         && !(0.0..=MAX_ECLIPSE_DAYS).contains(&(end.value() - jd.value()))
@@ -92,11 +98,12 @@ pub async fn eclipses(State(app): App, Q(q): Q) -> Reply {
     // A century holds some five hundred eclipses, each found by many positions.
     let list = blocking(move || -> Result<Vec<Value>, ApiError> {
         let search = EclipseSearch::new(&app.eph, choice);
-        let mut found = match stop {
+        let mut found = search.previous(start, before)?;
+        found.extend(match stop {
             Some(stop) => search.between(start, stop)?,
             None => search.next(start, num)?,
-        };
-        found.truncate(MAX_EVENTS as usize);
+        });
+        found.truncate(MAX_EVENTS as usize + before);
         found
             .iter()
             .map(|eclipse| match eclipse {
@@ -111,6 +118,18 @@ pub async fn eclipses(State(app): App, Q(q): Q) -> Reply {
         response["geo"] = json!({ "lat": geo.lat, "lng": geo.lng, "alt": geo.alt });
     }
     Ok(Json(with_dates(response, jd, start, stop)))
+}
+
+/// Which eclipses `bodies` asks for: the Sun's, the Moon's or both.
+fn eclipsed(bodies: &[Body]) -> Result<EclipseChoice, ApiError> {
+    if let Some(other) = bodies.iter().find(|b| !matches!(b, Body::Sun | Body::Moon)) {
+        return Err(ApiError::bad(format!("only the Sun (su) and the Moon (mo) are eclipsed: for {other} crossing the Sun, see /solar-transits")));
+    }
+    Ok(match (bodies.contains(&Body::Sun), bodies.contains(&Body::Moon)) {
+        (true, false) => EclipseChoice::Solar,
+        (false, true) => EclipseChoice::Lunar,
+        _ => EclipseChoice::All,
+    })
 }
 
 fn transit_json(t: &SolarTransit) -> Value {
@@ -145,6 +164,7 @@ pub async fn solar_transits(State(app): App, Q(q): Q) -> Reply {
         return Err(ApiError::bad(format!("the search must end after it starts, and within {MAX_TRANSIT_DAYS} days of it")));
     }
     let bodies = q.bodies(&[])?;
+    let before = usize::from(q.before.unwrap_or(0)).min(MAX_EVENTS as usize);
     let (start, stop) = (jd.value(), end.map(|e| e.value()));
     let (bodies, list) = blocking(move || -> Result<(Vec<Body>, Vec<Value>), ApiError> {
         let search = TransitSearch::new(&app.eph, ps)
@@ -156,11 +176,12 @@ pub async fn solar_transits(State(app): App, Q(q): Q) -> Reply {
             let able = if able.is_empty() { "nothing does".to_string() } else { format!("these can: {able}") };
             return Err(ApiError::bad(format!("{body} does not come between the Sun and this vantage point ({able})")));
         }
-        let mut found = match stop {
+        let mut found = search.previous(&bodies, start, before, start - MAX_TRANSIT_DAYS)?;
+        found.extend(match stop {
             Some(stop) => search.between(&bodies, start, stop)?,
             None => search.next(&bodies, start, num, start + MAX_TRANSIT_DAYS)?,
-        };
-        found.truncate(MAX_EVENTS as usize);
+        });
+        found.truncate(MAX_EVENTS as usize + before);
         Ok((bodies, found.iter().map(transit_json).collect()))
     })
     .await??;
