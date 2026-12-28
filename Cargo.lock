@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "astro-calc-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alphanumeric",
  "astro-calc-core",
@@ -53,9 +53,7 @@ dependencies = [
 
 [[package]]
 name = "astro-calc-core"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95dfbd86de85b15fddb0c48bf1ad2a243a89e943b3264bd94d92b0f50c0e10e7"
+version = "0.3.1"
 dependencies = [
  "aspect360",
  "chrono",

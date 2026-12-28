@@ -15,6 +15,7 @@ use crate::state::AppState;
 
 pub mod angles;
 pub mod bulk;
+pub mod eclipses;
 mod common;
 pub mod events;
 pub mod indian;

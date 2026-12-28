@@ -1217,6 +1217,151 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '422': { $ref: '#/components/responses/OutOfRange' }
 
+  /eclipses:
+    get:
+      tags: [Motion and phases]
+      summary: Eclipses of the Sun and the Moon
+      description: >-
+        The next eclipses, or all those in a span of up to a century. With a place, each
+        also says how it is seen from there. A magnitude of 1 or more is a complete eclipse.
+      operationId: getEclipses
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - name: num
+          in: query
+          description: How many to find, when no end date is given; next is the same
+          schema: { type: integer, default: 4, maximum: 200 }
+        - name: before
+          in: query
+          description: How many of those before the date to list first; prev is the same
+          schema: { type: integer, default: 0, maximum: 200 }
+        - $ref: '#/components/parameters/dt2'
+        - $ref: '#/components/parameters/jd2'
+        - $ref: '#/components/parameters/days'
+        - $ref: '#/components/parameters/years'
+        - name: kind
+          in: query
+          schema: { type: string, enum: [all, solar, lunar], default: all }
+        - name: bodies
+          in: query
+          description: The body eclipsed, in place of kind. su, mo or both.
+          schema: { type: string }
+        - $ref: '#/components/parameters/loc'
+        - $ref: '#/components/parameters/lat'
+        - $ref: '#/components/parameters/lng'
+        - $ref: '#/components/parameters/alt'
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: The eclipses
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      kind: { type: string, enum: [all, solar, lunar] }
+                      count: { type: integer }
+                      eclipses:
+                        type: array
+                        items:
+                          type: object
+                          description: >-
+                            A solar eclipse has central, magnitude and greatest_at; a lunar
+                            one umbral_magnitude, penumbral_magnitude and the start and end
+                            of its penumbral, partial and total phases. local is given with a place.
+                          properties:
+                            kind: { type: string, enum: [solar, lunar] }
+                            type: { type: string, enum: [partial, annular, total, hybrid, penumbral] }
+                            jd: { type: number, description: The moment of greatest eclipse }
+                            gamma: { type: number }
+                            magnitude: { type: number }
+                            umbral_magnitude: { type: number }
+                            penumbral_magnitude: { type: number }
+                            central: { type: boolean }
+                            greatest_at: { type: object, properties: { lat: { type: number }, lng: { type: number } } }
+                            local: { type: object, nullable: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
+  /solar-transits:
+    get:
+      tags: [Motion and phases]
+      summary: Bodies crossing the Sun's disc as seen from the Earth, the Moon or a planet
+      description: >-
+        Transits of the bodies nearer the Sun than the vantage point, and eclipses where
+        the body looks larger than the Sun, as the Earth does from the Moon. The next few
+        within five centuries, or all those in a span of up to five centuries.
+      operationId: getSolarTransits
+      parameters:
+        - $ref: '#/components/parameters/dt'
+        - $ref: '#/components/parameters/jd'
+        - $ref: '#/components/parameters/scale'
+        - $ref: '#/components/parameters/tzos'
+        - $ref: '#/components/parameters/tzom'
+        - $ref: '#/components/parameters/tzoh'
+        - name: num
+          in: query
+          description: How many to find, when no end date is given; next is the same
+          schema: { type: integer, default: 4, maximum: 200 }
+        - name: before
+          in: query
+          description: How many of those before the date to list first; prev is the same
+          schema: { type: integer, default: 0, maximum: 200 }
+        - $ref: '#/components/parameters/dt2'
+        - $ref: '#/components/parameters/jd2'
+        - $ref: '#/components/parameters/days'
+        - $ref: '#/components/parameters/years'
+        - name: ps
+          in: query
+          description: The centre they are seen from
+          schema: { type: string, enum: [geo, seleno, hermeo, cythero, areo, jovi, crono], default: geo }
+        - name: bodies
+          in: query
+          description: >-
+            Those looked for, of me, ve, ea, mo, ma, ju and sa. Without it, every planet
+            that can come between the vantage point and the Sun.
+          schema: { type: string }
+        - $ref: '#/components/parameters/df'
+      responses:
+        '200':
+          description: The transits
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SpanDates'
+                  - type: object
+                    properties:
+                      ps: { type: string }
+                      bodies: { type: array, items: { type: string } }
+                      count: { type: integer }
+                      transits:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            kind: { type: string, enum: [transit, eclipse] }
+                            type: { type: string, enum: [full, grazing, total, partial] }
+                            jd: { type: number, description: The moment the centres are nearest }
+                            separation: { type: number, description: Degrees between the centres then }
+                            sun_radius: { type: number }
+                            body_radius: { type: number }
+                            magnitude: { type: number }
+                            obscuration: { type: number }
+                            start_jd: { type: number, nullable: true }
+                            end_jd: { type: number, nullable: true }
+                            inner: { type: object, nullable: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/OutOfRange' }
+
   /moon-phases:
     get:
       tags: [Motion and phases]
