@@ -54,8 +54,6 @@ dependencies = [
 [[package]]
 name = "astro-calc-core"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95dfbd86de85b15fddb0c48bf1ad2a243a89e943b3264bd94d92b0f50c0e10e7"
 dependencies = [
  "aspect360",
  "chrono",

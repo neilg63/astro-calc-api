@@ -34,7 +34,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn;
 use axum::routing::{get, post};
 
-use crate::handlers::{angles, bulk, events, indian, information, lots, positions, rise_set, sheet, timeline};
+use crate::handlers::{angles, bulk, eclipses, events, indian, information, lots, positions, rise_set, sheet, timeline};
 use crate::limits::MAX_BODY_BYTES;
 use crate::reply::format_times;
 use crate::state::AppState;
@@ -78,6 +78,8 @@ pub fn calculations() -> Routes {
         .route("/transposed-transits", get(rise_set::transposed_transits))
         .route("/stations", get(events::stations))
         .route("/moon-phases", get(events::moon_phases))
+        .route("/eclipses", get(eclipses::eclipses))
+        .route("/solar-transits", get(eclipses::solar_transits))
         .route("/tithis", get(events::tithis))
         .route("/nakshatra", get(indian::nakshatra))
         .route("/nakshatras", get(indian::nakshatras))

@@ -1738,3 +1738,52 @@ async fn delta_t_and_terrestrial_time() {
     let jd = |i: usize| f(&v["charts"][i]["date"]["jd"]);
     assert!((jd(0) - JD).abs() < 1e-9 && (jd(1) - JD).abs() * 86_400.0 < 1e-3);
 }
+
+#[tokio::test]
+async fn eclipses_and_bodies_crossing_the_sun() {
+    let Some(state) = state() else { return };
+    // From 2024-01-01: a penumbral lunar eclipse, then the total solar eclipse of 8 April.
+    let two = ok(&state, "/eclipses?dt=2024-01-01T00:00:00&num=2").await;
+    assert_eq!((two["count"].as_u64(), two["eclipses"][0]["type"].as_str()), (Some(2), Some("penumbral")));
+    let total = &two["eclipses"][1];
+    assert_eq!((total["kind"].as_str(), total["type"].as_str(), total["central"].as_bool()), (Some("solar"), Some("total"), Some(true)));
+    assert!((f(&total["jd"]) - 2_460_409.262).abs() < 0.001 && (f(&total["magnitude"]) - 1.0566).abs() < 0.002 && total.get("local").is_none());
+    // One kind over a span, as seen from a place, with times as dates.
+    let year = ok(&state, "/eclipses?dt=2024-01-01T00:00:00&days=366&kind=solar&loc=32.7767,-96.797&df=iso").await;
+    assert_eq!((year["count"].as_u64(), year["kind"].as_str()), (Some(2), Some("solar")));
+    let dallas = &year["eclipses"][0];
+    assert_eq!((dallas["utc"].as_str(), dallas["local"]["type"].as_str()), (Some("2024-04-08T18:17:20Z"), Some("total")));
+    assert!(dallas["local"]["central_start"]["utc"].as_str().unwrap().starts_with("2024-04-08T18:40:4") && f(&dallas["local"]["obscuration"]) == 1.0);
+    assert!(year["eclipses"][1]["local"].is_null());
+    let lunar = ok(&state, "/eclipses?dt=2022-11-01T00:00:00&num=1&kind=lunar&loc=32.7767,-96.797&df=iso").await;
+    let e = &lunar["eclipses"][0];
+    assert_eq!((e["type"].as_str(), e["local"]["visible"].as_bool()), (Some("total"), Some(true)));
+    assert!(e["total"]["start_utc"].is_string() && e["partial"]["end_utc"].is_string() && f(&e["umbral_magnitude"]) > 1.3);
+    for bad in ["/eclipses?kind=both", "/eclipses?jd=2451545&days=40000"] {
+        assert_eq!(get(&state, bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // From the Earth, Mercury next crosses the Sun on 2032-11-13 and 2039-11-07.
+    let mercury = ok(&state, "/solar-transits?dt=2026-12-28T00:00:00&num=2&df=iso").await;
+    assert_eq!((mercury["ps"].as_str(), mercury["bodies"].to_string().as_str(), mercury["count"].as_u64()), (Some("geo"), r#"["me","ve"]"#, Some(2)));
+    let first = &mercury["transits"][0];
+    assert_eq!((first["key"].as_str(), first["kind"].as_str(), first["type"].as_str()), (Some("me"), Some("transit"), Some("full")));
+    assert!(first["utc"].as_str().unwrap().starts_with("2032-11-13T08:54") && first["start_utc"].as_str().unwrap().starts_with("2032-11-13T06:4"));
+    assert!(first["inner"]["end_utc"].as_str() < first["end_utc"].as_str() && f(&first["magnitude"]) < 0.01 && f(&first["separation"]) < f(&first["sun_radius"]));
+    assert!(mercury["transits"][1]["utc"].as_str().unwrap().starts_with("2039-11-07T08:4"));
+    // From Mars the Earth and the Moon cross it on 2084-11-10, when asked for.
+    let mars = ok(&state, "/solar-transits?ps=areo&bodies=ea,mo&jd=2461402.5&num=2&df=iso").await;
+    assert_eq!((mars["transits"][0]["key"].as_str(), mars["transits"][1]["key"].as_str()), (Some("ea"), Some("mo")));
+    assert!(mars["transits"][0]["utc"].as_str().unwrap().starts_with("2084-11-10T"));
+    assert_eq!(ok(&state, "/solar-transits?ps=areo&jd=2461402.5&num=1").await["bodies"].to_string(), r#"["me","ve"]"#);
+    // From the Moon the Earth eclipses the Sun at each lunar eclipse.
+    let moon = ok(&state, "/solar-transits?ps=seleno&bodies=ea&dt=2022-11-01T00:00:00&days=30").await;
+    assert_eq!((moon["count"].as_u64(), moon["transits"][0]["kind"].as_str(), moon["transits"][0]["type"].as_str()), (Some(1), Some("eclipse"), Some("total")));
+    assert!(f(&moon["transits"][0]["obscuration"]) == 1.0 && moon["transits"][0]["inner"]["start_jd"].is_f64());
+    // From Jupiter, Mars can; from Mercury nothing does.
+    assert_eq!(ok(&state, "/solar-transits?ps=jovi&jd=2461402.5&num=3").await["bodies"].to_string(), r#"["me","ve","ma"]"#);
+    assert_eq!(ok(&state, "/solar-transits?ps=hermeo&jd=2461402.5").await["count"].as_u64(), Some(0));
+    for bad in ["/solar-transits?ps=helio", "/solar-transits?ps=topo&loc=51,0", "/solar-transits?bodies=ma", "/solar-transits?bodies=mo", "/solar-transits?jd=2451545&years=600"] {
+        assert_eq!(get(&state, bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
