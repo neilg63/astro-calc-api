@@ -1336,7 +1336,3 @@ dependencies = [
  "log",
  "simd-adler32",
 ]
-
-[[patch.unused]]
-name = "astro-calc-core"
-version = "0.3.1"
