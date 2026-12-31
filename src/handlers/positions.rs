@@ -222,7 +222,8 @@ pub async fn aspects(State(app): App, Q(q): Q, harmonic: AspectHarmonic) -> Repl
         }
     }
     // In a harmonic the aspects are those of the longitudes multiplied by it round the circle.
-    let lngs: Vec<f64> = list.iter().map(|p| astro_calc_core::harmonic_longitude(p.lng, harmonic.multiplier())).collect();
+    let rings: Vec<astro_calc_core::Ring360> = list.iter().map(|p| astro_calc_core::harmonic_ring(p.lng, harmonic.multiplier())).collect();
+    let lngs: Vec<f64> = if harmonic.is_first() { list.iter().map(|p| p.lng).collect() } else { rings.iter().map(|r| r.degrees()).collect() };
     let mut found = Vec::new();
     for (i, a) in list.iter().enumerate() {
         for (b, &lng_b) in list.iter().zip(&lngs).skip(i + 1) {
@@ -246,11 +247,16 @@ pub async fn aspects(State(app): App, Q(q): Q, harmonic: AspectHarmonic) -> Repl
         reply["sidereal"] = json!(true);
         reply["ayanamsha"] = ayanamsha;
     }
-    // Given only when it changes the answer, with each body's longitude in the harmonic.
+    // Given only when it changes the answer, with each body's longitude in the harmonic and,
+    // if asked for, the whole product and the turns of the circle within it.
     if !harmonic.is_first() {
         reply["harmonic"] = json!(harmonic.multiplier());
-        for (body, lng) in reply["bodies"].as_array_mut().into_iter().flatten().zip(&lngs) {
-            body["harmonic_lng"] = json!(lng);
+        for (body, ring) in reply["bodies"].as_array_mut().into_iter().flatten().zip(&rings) {
+            body["harmonic_lng"] = json!(ring.degrees());
+            if harmonic.shows_rotations() {
+                body["multiplied"] = json!(ring.value());
+                body["rotations"] = json!(ring.rotations());
+            }
         }
     }
     Ok(Json(reply))

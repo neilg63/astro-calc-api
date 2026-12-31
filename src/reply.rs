@@ -147,6 +147,21 @@ impl IntoResponse for Json<Value> {
     }
 }
 
+impl Json<Value> {
+    /// Changes an answer that is on its way to [`format_times`], from a layer of the
+    /// application's own inside it: to add what that layer knows about the request, say.
+    /// Returns whether `response` held such an answer; an error does not.
+    pub fn amend(response: &mut Response, change: impl FnOnce(&mut Value)) -> bool {
+        match response.extensions_mut().get_mut::<Pending>() {
+            Some(Pending(value)) => {
+                change(value);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 /// Whether the dates of the request are in Terrestrial Time (`scale=tt`), in which case
 /// the dates that head the answer say how far they are from it. Without it ΔT is left out.
 fn wants_delta_t(query: Option<&str>) -> bool {

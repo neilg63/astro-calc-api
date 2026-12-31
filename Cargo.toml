@@ -14,7 +14,7 @@ categories = ["science", "web-programming::http-server", "date-and-time"]
 exclude = ["/sample-data", "/docs/spreadsheet-source-handover.md"]
 
 [dependencies]
-astro-calc-core = { version = "0.3", features = ["parallel"] }
+astro-calc-core = { version = "0.3.2", features = ["parallel"] }
 axum = { version = "0.8", features = ["multipart"] }
 chrono = "0.4"
 julian_day_converter = { version = "0.5", features = ["chrono"] }
