@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "astro-calc-api"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "alphanumeric",
  "astro-calc-core",

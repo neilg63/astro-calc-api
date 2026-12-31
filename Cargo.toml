@@ -1,6 +1,6 @@
 [package]
 name = "astro-calc-api"
-version = "0.2.1"
+version = "0.2.2"
 description = "REST API for astronomical and astrological calculations, built on astro-calc-core"
 edition = "2024"
 license = "MIT OR Apache-2.0"
