@@ -1299,6 +1299,9 @@ async fn bulk_aspect_searches_return_only_matches() {
     let records = bulk_records(300);
     let query = "bodies=ma&bodies2=su,mo,me,ve,ma,ju,sa&aspects=150:2.0167";
     let request = serde_json::json!({ "source": records[0], "target": &records[1..] });
+    // A list where the source and its targets belong is refused, and is no fault of the server.
+    let (status, _) = post(&s, &format!("/bulk/aspects/one-to-many?{query}"), serde_json::json!([])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, found) = post(&s, &format!("/bulk/aspects/one-to-many?{query}"), request.clone()).await;
     assert_eq!(status, StatusCode::OK, "{found}");
     assert_eq!(found["source"]["ref"], "Person0");

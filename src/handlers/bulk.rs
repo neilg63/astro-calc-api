@@ -229,11 +229,13 @@ fn is_calculable(app: &AppState, record: &Record, criteria: &AspectCriteria) -> 
 /// `POST /bulk/aspects/one-to-many`: aspects between `source` and each record of `target`.
 pub async fn aspects_one_to_many(State(app): App, Q(q): Q, limits: Limits, harmonic: AspectHarmonic, request: Body_) -> Reply {
     let mut request = body(request)?;
-    let source = match request["source"].take() {
+    // A body that is not an object has none of these: indexing it to write would panic.
+    let mut taken = |key: &str| request.get_mut(key).map(Value::take).unwrap_or_default();
+    let source = match taken("source") {
         Value::Null => return Err(ApiError::bad("a record is required under \"source\"")),
         source => serde_json::from_value::<Record>(source).map_err(|e| ApiError::bad(format!("invalid source: {e}")))?,
     };
-    let targets = match (request["target"].take(), request["targets"].take()) {
+    let targets = match (taken("target"), taken("targets")) {
         (Value::Array(items), _) | (_, Value::Array(items)) => items,
         _ => return Err(ApiError::bad("a list of records is required under \"target\"")),
     };
